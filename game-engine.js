@@ -7,7 +7,7 @@ import { Capsule } from 'three/addons/math/Capsule.js';
 // Глобальное состояние
 // ============================================================
 const state = {
-  phase: 'loading', // loading | menu | playing
+  phase: 'loading',
   selectedWeapon: 'ak47',
   selectedKnife: 'karambit',
   selectedSkin: 'standard',
@@ -16,11 +16,9 @@ const state = {
   reserve: 120,
   maxAmmo: 30,
   isMobile: false,
-  pointerLocked: false,
-  gameStarted: false,
+  spawnPoint: new THREE.Vector3(0, 5, 0),
 };
 
-// DOM-элементы
 const dom = {
   loadingScreen: document.getElementById('loading-screen'),
   loaderBar: document.getElementById('loader-bar-fill'),
@@ -46,14 +44,13 @@ const dom = {
 };
 
 // ============================================================
-// Сцена, камера и рендерер Three.js
+// Сцена, камера и рендерер
 // ============================================================
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0a0c10);
-scene.fog = new THREE.Fog(0x0a0c10, 20, 80);
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 40, 180);
 
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
-camera.position.set(0, 2, 5);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -64,26 +61,13 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1;
 document.body.appendChild(renderer.domElement);
 
-// Освещение
-const ambientLight = new THREE.AmbientLight(0x404860, 0.8);
+const ambientLight = new THREE.AmbientLight(0xffffff, 1.1);
 scene.add(ambientLight);
 
-const dirLight = new THREE.DirectionalLight(0xffeedd, 1.5);
-dirLight.position.set(15, 30, 10);
+const dirLight = new THREE.DirectionalLight(0xffeedd, 1.4);
+dirLight.position.set(30, 60, 20);
 dirLight.castShadow = true;
-dirLight.shadow.mapSize.width = 1024;
-dirLight.shadow.mapSize.height = 1024;
-dirLight.shadow.camera.near = 1;
-dirLight.shadow.camera.far = 80;
-dirLight.shadow.camera.left = -30;
-dirLight.shadow.camera.right = 30;
-dirLight.shadow.camera.top = 30;
-dirLight.shadow.camera.bottom = -30;
 scene.add(dirLight);
-
-const fillLight = new THREE.PointLight(0x4466aa, 0.5, 50);
-fillLight.position.set(-10, 10, -10);
-scene.add(fillLight);
 
 // ============================================================
 // Менеджер загрузки
@@ -108,13 +92,8 @@ loadingManager.onLoad = () => {
   }, 400);
 };
 
-loadingManager.onError = (url) => {
-  console.warn('Ошибка загрузки:', url);
-  dom.loaderSub.textContent = `Пропуск: ${url.split('/').pop()}`;
-};
-
 // ============================================================
-// Загрузка моделей и текстур
+// Загрузка ресурсов
 // ============================================================
 const gltfLoader = new GLTFLoader(loadingManager);
 const textureLoader = new THREE.TextureLoader(loadingManager);
@@ -125,7 +104,6 @@ const assets = {
   skins: { gold: null, dragon: null },
 };
 
-// Карта Sandstone
 gltfLoader.load(
   './sandstone.glb',
   (gltf) => {
@@ -134,12 +112,10 @@ gltfLoader.load(
   },
   undefined,
   () => {
-    console.warn('sandstone.glb не найден, создаю тестовую арену');
     createFallbackArena();
   }
 );
 
-// Модели оружия
 function loadWeapon(name, path) {
   return new Promise((resolve) => {
     gltfLoader.load(
@@ -150,7 +126,6 @@ function loadWeapon(name, path) {
       },
       undefined,
       () => {
-        console.warn(`${path} не найден, создаю заглушку для ${name}`);
         const placeholder = createWeaponPlaceholder(name);
         assets.weapons[name] = { scene: placeholder, animations: [] };
         resolve(assets.weapons[name]);
@@ -163,82 +138,130 @@ loadWeapon('ak47', './ak47.glb');
 loadWeapon('karambit', './karambit.glb');
 loadWeapon('butterfly', './butterfly.glb');
 
-// Текстуры скинов
 textureLoader.load('./skin_gold.png', (tex) => { assets.skins.gold = tex; }, undefined, () => {});
 textureLoader.load('./skin_dragon.png', (tex) => { assets.skins.dragon = tex; }, undefined, () => {});
 
 // ============================================================
-// Физика мира (Octree + Capsule)
+// Физика и авто-настройка карты
 // ============================================================
 const worldOctree = new Octree();
 const GRAVITY = 30;
 const STEPS_PER_FRAME = 5;
 
 const playerCollider = new Capsule(
-  new THREE.Vector3(0, 0.35, 0),
-  new THREE.Vector3(0, 1.7, 0),
+  new THREE.Vector3(0, 2, 0),
+  new THREE.Vector3(0, 3.35, 0),
   0.35
 );
 
 const playerVelocity = new THREE.Vector3();
 let playerOnFloor = false;
 
-// ============================================================
-// Карта и тестовая арена
-// ============================================================
 const arenaGroup = new THREE.Group();
 scene.add(arenaGroup);
 
+function findGroundY(x, z, fallbackY = 2) {
+  const downRay = new THREE.Raycaster(
+    new THREE.Vector3(x, 150, z),
+    new THREE.Vector3(0, -1, 0),
+    0,
+    300
+  );
+  const hits = downRay.intersectObjects(arenaGroup.children, true);
+  if (hits.length > 0) {
+    // Берём самую нижнюю твёрдую поверхность (пол, а не крышу)
+    return hits[hits.length - 1].point.y;
+  }
+  return fallbackY;
+}
+
+function teleportPlayerToSpawn() {
+  const gy = findGroundY(state.spawnPoint.x, state.spawnPoint.z, state.spawnPoint.y);
+  playerCollider.start.set(state.spawnPoint.x, gy + 0.5, state.spawnPoint.z);
+  playerCollider.end.set(state.spawnPoint.x, gy + 1.85, state.spawnPoint.z);
+  playerVelocity.set(0, 0, 0);
+  camera.position.copy(playerCollider.end);
+}
+
 function setupMap(mapScene) {
+  mapScene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(mapScene);
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.z);
+
+  // Автомасштаб под рост игрока (~120 метров в ширину)
+  if (maxDim > 0) {
+    const scale = 120 / maxDim;
+    mapScene.scale.setScalar(scale);
+  }
+
+  mapScene.updateMatrixWorld(true);
+  const scaledBox = new THREE.Box3().setFromObject(mapScene);
+  const center = scaledBox.getCenter(new THREE.Vector3());
+
+  // Центрируем карту и ставим низ на Y = 0
+  mapScene.position.sub(new THREE.Vector3(center.x, scaledBox.min.y, center.z));
+  mapScene.updateMatrixWorld(true);
+
   mapScene.traverse((child) => {
     if (child.isMesh) {
       child.castShadow = true;
       child.receiveShadow = true;
+      if (child.material) {
+        child.material.side = THREE.DoubleSide;
+      }
     }
   });
+
   arenaGroup.add(mapScene);
   worldOctree.fromGraphNode(mapScene);
+
+  // Находим безопасную точку пола рядом с центром карты
+  let foundSafe = false;
+  for (let r = 0; r <= 30; r += 3) {
+    for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+      const tx = Math.cos(a) * r;
+      const tz = Math.sin(a) * r;
+      const downRay = new THREE.Raycaster(new THREE.Vector3(tx, 150, tz), new THREE.Vector3(0, -1, 0), 0, 300);
+      const hits = downRay.intersectObjects(arenaGroup.children, true);
+      if (hits.length > 0) {
+        const floorHit = hits[hits.length - 1];
+        state.spawnPoint.set(tx, floorHit.point.y, tz);
+        foundSafe = true;
+        break;
+      }
+    }
+    if (foundSafe) break;
+  }
+
+  teleportPlayerToSpawn();
+  bots.forEach((b) => respawnBot(b));
 }
 
 function createFallbackArena() {
-  const floorGeo = new THREE.BoxGeometry(40, 1, 40);
-  const floorMat = new THREE.MeshStandardMaterial({ color: 0x3a3a4a, roughness: 0.8 });
-  const floor = new THREE.Mesh(floorGeo, floorMat);
+  const floor = new THREE.Mesh(
+    new THREE.BoxGeometry(40, 1, 40),
+    new THREE.MeshStandardMaterial({ color: 0x3a3a4a, roughness: 0.8 })
+  );
   floor.position.y = -0.5;
   floor.receiveShadow = true;
   arenaGroup.add(floor);
 
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x4a4a5a, roughness: 0.7 });
-  const wallPositions = [
+  [
     { pos: [0, 2, -20], size: [40, 4, 1] },
     { pos: [0, 2, 20], size: [40, 4, 1] },
     { pos: [-20, 2, 0], size: [1, 4, 40] },
     { pos: [20, 2, 0], size: [1, 4, 40] },
-  ];
-  wallPositions.forEach(({ pos, size }) => {
+  ].forEach(({ pos, size }) => {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(...size), wallMat);
     wall.position.set(...pos);
-    wall.castShadow = true;
-    wall.receiveShadow = true;
     arenaGroup.add(wall);
   });
 
-  const obstacleMat = new THREE.MeshStandardMaterial({ color: 0x5a5a6a, roughness: 0.6 });
-  const obstacles = [
-    { pos: [6, 1, 6], size: [2, 2, 2] },
-    { pos: [-8, 1.5, -5], size: [2, 3, 2] },
-    { pos: [10, 0.75, -8], size: [4, 1.5, 4] },
-    { pos: [-6, 1, 10], size: [3, 2, 1] },
-  ];
-  obstacles.forEach(({ pos, size }) => {
-    const obs = new THREE.Mesh(new THREE.BoxGeometry(...size), obstacleMat);
-    obs.position.set(...pos);
-    obs.castShadow = true;
-    obs.receiveShadow = true;
-    arenaGroup.add(obs);
-  });
-
   worldOctree.fromGraphNode(arenaGroup);
+  state.spawnPoint.set(0, 0, 0);
+  teleportPlayerToSpawn();
 }
 
 // ============================================================
@@ -257,7 +280,6 @@ let inspectAction = null;
 let fireAction = null;
 
 const weaponBasePos = new THREE.Vector3(0.25, -0.2, -0.5);
-const weaponBaseRot = new THREE.Euler(0, 0, 0);
 
 function createWeaponPlaceholder(name) {
   const geo = new THREE.BoxGeometry(0.08, 0.08, 0.5);
@@ -280,12 +302,10 @@ function equipWeapon(name) {
 
   const model = weaponData.scene.clone(true);
   model.position.copy(weaponBasePos);
-  model.rotation.copy(weaponBaseRot);
   model.scale.set(1, 1, 1);
   model.traverse((child) => {
     if (child.isMesh) {
       child.castShadow = true;
-      child.receiveShadow = false;
       child.renderOrder = 1;
     }
   });
@@ -294,7 +314,6 @@ function equipWeapon(name) {
   currentWeaponMesh = model;
   currentWeaponName = name;
 
-  // Анимации
   currentAnimations = weaponData.animations || [];
   currentActions = {};
   inspectAction = null;
@@ -309,20 +328,12 @@ function equipWeapon(name) {
 
     for (const [clipName, action] of Object.entries(currentActions)) {
       const lower = clipName.toLowerCase();
-      if (lower.includes('inspect') || lower.includes('look')) {
-        inspectAction = action;
-      }
-      if (lower.includes('fire') || lower.includes('shoot') || lower.includes('attack')) {
-        fireAction = action;
-      }
+      if (lower.includes('inspect') || lower.includes('look')) inspectAction = action;
+      if (lower.includes('fire') || lower.includes('shoot') || lower.includes('attack')) fireAction = action;
     }
 
-    if (!inspectAction && currentAnimations.length > 0) {
-      inspectAction = currentActions[currentAnimations[0].name];
-    }
-    if (!fireAction && currentAnimations.length > 0) {
-      fireAction = currentActions[currentAnimations[0].name];
-    }
+    if (!inspectAction) inspectAction = currentActions[currentAnimations[0].name];
+    if (!fireAction) fireAction = currentActions[currentAnimations[0].name];
   }
 
   updateAnimList();
@@ -380,7 +391,7 @@ function playFireAnim() {
 }
 
 // ============================================================
-// Стрельба и удары ножом
+// Стрельба
 // ============================================================
 const raycaster = new THREE.Raycaster();
 const muzzleFlashLight = new THREE.PointLight(0xffaa44, 0, 10);
@@ -405,7 +416,7 @@ function shoot() {
   const direction = new THREE.Vector3();
   camera.getWorldDirection(direction);
   raycaster.set(camera.position, direction);
-  raycaster.far = isKnife ? 3.0 : 200;
+  raycaster.far = isKnife ? 3.5 : 200;
 
   const targets = [arenaGroup, ...bots.map(b => b.mesh)];
   const hits = raycaster.intersectObjects(targets, true);
@@ -451,7 +462,7 @@ function spawnBulletHole(point, normal) {
 }
 
 // ============================================================
-// Боты-противники
+// Боты
 // ============================================================
 const bots = [];
 const BOT_COUNT = 5;
@@ -459,45 +470,32 @@ const BOT_COUNT = 5;
 function createBot(index) {
   const group = new THREE.Group();
 
-  const bodyGeo = new THREE.CapsuleGeometry(0.35, 0.9, 4, 8);
-  const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0xcc3333,
-    emissive: 0x220000,
-    roughness: 0.6,
-  });
-  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  const body = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.35, 0.9, 4, 8),
+    new THREE.MeshStandardMaterial({ color: 0xcc3333, roughness: 0.6 })
+  );
   body.position.y = 0.9;
-  body.castShadow = true;
   group.add(body);
 
-  const headGeo = new THREE.SphereGeometry(0.25, 8, 8);
-  const headMat = new THREE.MeshStandardMaterial({ color: 0xdd4444 });
-  const head = new THREE.Mesh(headGeo, headMat);
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(0.25, 8, 8),
+    new THREE.MeshStandardMaterial({ color: 0xdd4444 })
+  );
   head.position.y = 1.55;
-  head.castShadow = true;
   group.add(head);
 
-  const hitGeo = new THREE.CylinderGeometry(0.4, 0.4, 1.8, 8);
-  const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-  const hitbox = new THREE.Mesh(hitGeo, hitMat);
+  const hitbox = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.45, 0.45, 1.8, 8),
+    new THREE.MeshBasicMaterial({ visible: false })
+  );
   hitbox.position.y = 0.9;
   group.add(hitbox);
-
-  const angle = (index / BOT_COUNT) * Math.PI * 2 + Math.random() * 0.5;
-  const radius = 8 + Math.random() * 8;
-  group.position.set(
-    Math.cos(angle) * radius,
-    0,
-    Math.sin(angle) * radius
-  );
 
   scene.add(group);
 
   const bot = {
     mesh: group,
     hitbox,
-    body,
-    head,
     hp: 100,
     maxHp: 100,
     alive: true,
@@ -505,22 +503,21 @@ function createBot(index) {
     patrolTarget: new THREE.Vector3(),
     patrolTimer: 0,
     shootTimer: 0,
-    speed: 1.5 + Math.random() * 1.5,
+    speed: 2.0 + Math.random() * 1.5,
   };
 
-  pickPatrolTarget(bot);
   bots.push(bot);
+  respawnBot(bot);
   return bot;
 }
 
 function pickPatrolTarget(bot) {
   const angle = Math.random() * Math.PI * 2;
-  const radius = 5 + Math.random() * 12;
-  bot.patrolTarget.set(
-    Math.cos(angle) * radius,
-    0,
-    Math.sin(angle) * radius
-  );
+  const radius = 5 + Math.random() * 15;
+  const tx = state.spawnPoint.x + Math.cos(angle) * radius;
+  const tz = state.spawnPoint.z + Math.sin(angle) * radius;
+  const ty = findGroundY(tx, tz, bot.mesh.position.y);
+  bot.patrolTarget.set(tx, ty, tz);
   bot.patrolTimer = 2 + Math.random() * 4;
 }
 
@@ -530,18 +527,18 @@ function damageBot(bot, amount) {
   if (bot.hp <= 0) {
     bot.alive = false;
     bot.mesh.visible = false;
-    bot.respawnTimer = 5 + Math.random() * 3;
+    bot.respawnTimer = 4 + Math.random() * 2;
   }
 }
 
 function respawnBot(bot) {
   const angle = Math.random() * Math.PI * 2;
-  const radius = 10 + Math.random() * 10;
-  bot.mesh.position.set(
-    Math.cos(angle) * radius,
-    0,
-    Math.sin(angle) * radius
-  );
+  const radius = 8 + Math.random() * 15;
+  const bx = state.spawnPoint.x + Math.cos(angle) * radius;
+  const bz = state.spawnPoint.z + Math.sin(angle) * radius;
+  const by = findGroundY(bx, bz, state.spawnPoint.y);
+
+  bot.mesh.position.set(bx, by, bz);
   bot.hp = bot.maxHp;
   bot.alive = true;
   bot.mesh.visible = true;
@@ -552,30 +549,20 @@ function updateBots(dt) {
   for (const bot of bots) {
     if (!bot.alive) {
       bot.respawnTimer -= dt;
-      if (bot.respawnTimer <= 0) {
-        respawnBot(bot);
-      }
+      if (bot.respawnTimer <= 0) respawnBot(bot);
       continue;
     }
 
     bot.patrolTimer -= dt;
-    if (bot.patrolTimer <= 0) {
-      pickPatrolTarget(bot);
-    }
+    if (bot.patrolTimer <= 0) pickPatrolTarget(bot);
 
     const toTarget = new THREE.Vector3().subVectors(bot.patrolTarget, bot.mesh.position);
     toTarget.y = 0;
-    const dist = toTarget.length();
-    if (dist > 0.5) {
+    if (toTarget.length() > 0.5) {
       toTarget.normalize();
-      const push = bot.mesh.position.clone().normalize().multiplyScalar(-0.3);
-      toTarget.add(push).normalize();
-
       bot.mesh.position.addScaledVector(toTarget, bot.speed * dt);
+      bot.mesh.position.y = findGroundY(bot.mesh.position.x, bot.mesh.position.z, bot.mesh.position.y);
     }
-
-    bot.mesh.position.x = Math.max(-18, Math.min(18, bot.mesh.position.x));
-    bot.mesh.position.z = Math.max(-18, Math.min(18, bot.mesh.position.z));
 
     const toPlayer = new THREE.Vector3().subVectors(camera.position, bot.mesh.position);
     toPlayer.y = 0;
@@ -583,17 +570,15 @@ function updateBots(dt) {
     bot.mesh.lookAt(camera.position.x, bot.mesh.position.y, camera.position.z);
 
     bot.shootTimer -= dt;
-    if (bot.shootTimer <= 0 && playerDist < 25) {
-      bot.shootTimer = 1.8 + Math.random() * 1.5;
-      if (Math.random() < 0.4) {
+    if (bot.shootTimer <= 0 && playerDist < 28) {
+      bot.shootTimer = 2.0 + Math.random() * 1.5;
+      if (Math.random() < 0.35) {
         state.hp = Math.max(0, state.hp - 10);
         updateHpHUD();
         if (state.hp === 0) {
           state.hp = 100;
           updateHpHUD();
-          playerCollider.start.set(0, 0.35, 0);
-          playerCollider.end.set(0, 1.7, 0);
-          playerVelocity.set(0, 0, 0);
+          teleportPlayerToSpawn();
         }
       }
     }
@@ -647,12 +632,13 @@ dom.btnPlay.addEventListener('click', () => {
     document.body.requestPointerLock();
   }
 
+  teleportPlayerToSpawn();
   equipWeapon(state.selectedWeapon);
   updateAmmoHUD();
 });
 
 // ============================================================
-// Управление (ПК + Сенсорное)
+// Управление
 // ============================================================
 const keys = {};
 let yaw = 0;
@@ -780,7 +766,7 @@ dom.btnSwitch.addEventListener('touchstart', (e) => {
 });
 
 // ============================================================
-// Физика игрока и рендер-цикл
+// Физика игрока и рендер
 // ============================================================
 function updatePlayer(dt) {
   camera.rotation.order = 'YXZ';
@@ -791,8 +777,8 @@ function updatePlayer(dt) {
   const right = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
 
   const moveSpeed = playerOnFloor ? 25 : 8;
-  let moveZ = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) - joyVector.y;
-  let moveX = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + joyVector.x;
+  const moveZ = (keys['KeyW'] ? 1 : 0) - (keys['KeyS'] ? 1 : 0) - joyVector.y;
+  const moveX = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + joyVector.x;
 
   playerVelocity.addScaledVector(forward, moveZ * moveSpeed * dt);
   playerVelocity.addScaledVector(right, moveX * moveSpeed * dt);
@@ -821,10 +807,9 @@ function updatePlayer(dt) {
     playerCollider.translate(result.normal.multiplyScalar(result.depth));
   }
 
+  // Если упал за пределы карты — возвращаем на спавн
   if (playerCollider.end.y < -15) {
-    playerCollider.start.set(0, 2, 0);
-    playerCollider.end.set(0, 3.35, 0);
-    playerVelocity.set(0, 0, 0);
+    teleportPlayerToSpawn();
   }
 
   camera.position.copy(playerCollider.end);
