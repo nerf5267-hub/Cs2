@@ -7,8 +7,10 @@ export interface OfflinePost {
   author: string;
   caption: string;
   sound: string;
+  views: number;
   likes: number;
   liked: boolean;
+  viralScore: number; // 1 = обычный пост, 2 = хороший, 3 = залёт в реки
   bgGradient: string;
   emoji: string;
   mediaBlob?: Blob;
@@ -38,7 +40,12 @@ export async function getAllPosts(): Promise<OfflinePost[]> {
     const store = tx.objectStore(STORE_NAME);
     const req = store.getAll();
     req.onsuccess = () => {
-      const items = (req.result as OfflinePost[]).sort((a, b) => b.createdAt - a.createdAt);
+      const items = (req.result as OfflinePost[]).map((p) => ({
+        ...p,
+        views: typeof p.views === 'number' ? p.views : p.likes * 7 + 12,
+        viralScore: typeof p.viralScore === 'number' ? p.viralScore : 1,
+      }));
+      items.sort((a, b) => b.createdAt - a.createdAt);
       resolve(items);
     };
     req.onerror = () => reject(req.error);
@@ -66,3 +73,4 @@ export async function deletePostFromDB(id: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
+
