@@ -66,6 +66,7 @@ export default function App() {
   });
 
   const [followers, setFollowers] = useState(() => Number(localStorage.getItem('ks_followers_count') || 14));
+  const [streamBonusLikes, setStreamBonusLikes] = useState(() => Number(localStorage.getItem('ks_stream_likes') || 0));
   const [botToast, setBotToast] = useState<string | null>(null);
   const [activeCommentPostId, setActiveCommentPostId] = useState<string | null>(null);
   const [commentText, setCommentText] = useState('');
@@ -95,6 +96,7 @@ export default function App() {
   };
 
   useEffect(() => { localStorage.setItem('ks_followers_count', String(followers)); }, [followers]);
+  useEffect(() => { localStorage.setItem('ks_stream_likes', String(streamBonusLikes)); }, [streamBonusLikes]);
   useEffect(() => { localStorage.setItem('ks_pinned_ids', JSON.stringify(pinnedIds)); }, [pinnedIds]);
   useEffect(() => { localStorage.setItem('ks_inbox_items', JSON.stringify(activities.slice(0, 60))); }, [activities]);
 
@@ -128,7 +130,6 @@ export default function App() {
     })();
   }, []);
 
-  // Таймер ботов + запись во Входящие
   useEffect(() => {
     const timer = setInterval(async () => {
       const myPosts = postsRef.current.filter(isMyPost);
@@ -177,7 +178,6 @@ export default function App() {
     return ordered;
   }, [posts, feedOrder, feedMode]);
 
-  // Управление видео и встроенными битами на активном слайде
   useEffect(() => {
     if (tab !== 'feed' || isLiveOpen) {
       beatEngine.stop();
@@ -328,7 +328,7 @@ export default function App() {
 
   const myPosts = posts.filter(isMyPost);
   const sortedProfilePosts = [...myPosts.filter((p) => pinnedIds.includes(p.id)), ...myPosts.filter((p) => !pinnedIds.includes(p.id))];
-  const totalLikes = myPosts.reduce((acc, p) => acc + p.likes, 0);
+  const totalLikes = myPosts.reduce((acc, p) => acc + p.likes, 0) + streamBonusLikes;
   const activePost = posts.find((p) => p.id === activeCommentPostId);
 
   return (
@@ -509,7 +509,7 @@ export default function App() {
             )}
           </div>
           {activities.length === 0 ? (
-            <div className="text-center text-xs text-zinc-500 py-16">Пока тихо. Выложи клип — зрители начнут лайкать и подписываться!</div>
+            <div className="text-center text-xs text-zinc-500 py-16">Пока тихо. Выложи клип или запусти эфир LIVE — зрители начнут лайкать и подписываться!</div>
           ) : (
             <div className="space-y-2">
               {activities.map((a) => (
@@ -531,7 +531,7 @@ export default function App() {
       {tab === 'profile' && (
         <div className="flex-1 overflow-y-auto pt-16 pb-6">
           <div className="flex flex-col items-center text-center px-4 mb-5">
-            <label className="relative w-22 h-22 w-20 h-20 rounded-full bg-gradient-to-tr from-pink-500 to-purple-600 flex items-center justify-center text-2xl font-bold mb-2 cursor-pointer overflow-hidden border-2 border-pink-500/50">
+            <label className="relative w-20 h-20 rounded-full bg-gradient-to-tr from-pink-500 to-purple-600 flex items-center justify-center text-2xl font-bold mb-2 cursor-pointer overflow-hidden border-2 border-pink-500/50">
               {avatarUrl ? <img src={avatarUrl} alt="" className="w-full h-full object-cover" /> : username.replace('@', '').slice(0, 2).toUpperCase()}
               <div className="absolute inset-0 bg-black/40 flex items-center justify-center"><Camera className="w-5 h-5" /></div>
               <input type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
@@ -556,7 +556,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Сетка видео 3 в ряд */}
           <div className="grid grid-cols-3 gap-0.5 px-0.5">
             {sortedProfilePosts.map((p) => {
               const url = getMediaUrl(p);
@@ -593,7 +592,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Нижняя панель (4 вкладки) */}
+      {/* Нижняя панель */}
       <div className="h-14 bg-black border-t border-zinc-900 flex items-center justify-around px-1 shrink-0 z-20">
         <button onClick={() => setTab('feed')} className={`flex flex-col items-center gap-0.5 text-[11px] ${tab === 'feed' ? 'text-white font-semibold' : 'text-zinc-500'}`}>
           <Home className="w-5 h-5" /><span>Лента</span>
@@ -615,7 +614,11 @@ export default function App() {
         <LiveStreamModal
           username={username}
           avatarUrl={avatarUrl}
-          onClose={() => setIsLiveOpen(false)}
+          onClose={(earnedLikes, earnedCoins) => {
+            setIsLiveOpen(false);
+            setStreamBonusLikes((prev) => prev + earnedLikes);
+            pushActivity('Прямой эфир LIVE', `завершён: +${earnedLikes} ❤️ и +${earnedCoins} 🪙`);
+          }}
           onGainFollowers={(c) => setFollowers((f) => f + c)}
         />
       )}
