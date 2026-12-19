@@ -59,7 +59,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = 1.15;
 document.body.appendChild(renderer.domElement);
 
 const ambientLight = new THREE.AmbientLight(0xffffff, 1.2);
@@ -118,7 +118,6 @@ gltfLoader.load(
   }
 );
 
-// Загрузка модели агента (bot.glb)
 gltfLoader.load(
   './bot.glb',
   (gltf) => {
@@ -260,11 +259,16 @@ function createFallbackArena() {
 }
 
 // ============================================================
-// Оружие, авто-масштаб моделей и анимации
+// Оружие, авто-масштаб, подсветка и анимации (встроенные + кодом)
 // ============================================================
 const weaponHolder = new THREE.Group();
 camera.add(weaponHolder);
 scene.add(camera);
+
+// Подсветка оружия в руках, чтобы тёмные клинки и скины красиво блестели
+const viewmodelLight = new THREE.PointLight(0xffffff, 1.5, 3);
+viewmodelLight.position.set(0.1, 0.3, -0.2);
+camera.add(viewmodelLight);
 
 let currentWeaponMesh = null;
 let currentWeaponName = 'ak47';
@@ -273,6 +277,11 @@ let currentAnimations = [];
 let currentActions = {};
 let inspectAction = null;
 let fireAction = null;
+
+const baseWeaponPos = new THREE.Vector3(0.22, -0.2, -0.45);
+const baseWeaponRot = new THREE.Euler(0, Math.PI, 0);
+let proceduralAnim = { type: null, progress: 0 };
+let walkBobTimer = 0;
 
 function createWeaponPlaceholder(name) {
   const geo = new THREE.BoxGeometry(0.06, 0.06, 0.4);
@@ -289,23 +298,22 @@ function equipWeapon(name) {
     currentMixer.stopAllAction();
     currentMixer = null;
   }
+  proceduralAnim.type = null;
 
   const weaponData = assets.weapons[name];
   if (!weaponData) return;
 
-  // Клонируем с поддержкой скелетных анимаций (руки/ножи)
   const model = SkeletonUtils.clone(weaponData.scene);
   const wrapper = new THREE.Group();
   wrapper.add(model);
 
-  // Авто-калибровка размера модели под экран от первого лица
   model.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z);
 
   if (!weaponData.isPlaceholder && maxDim > 0) {
-    const targetSize = name === 'ak47' ? 0.75 : 0.45;
+    const targetSize = name === 'ak47' ? 0.75 : 0.42;
     const scaleFactor = targetSize / maxDim;
     model.scale.setScalar(scaleFactor);
 
@@ -315,15 +323,14 @@ function equipWeapon(name) {
     model.position.sub(center);
   }
 
-  // Позиция в правой нижней части экрана (как в CS)
-  wrapper.position.set(0.22, -0.22, -0.45);
-  wrapper.rotation.set(0, Math.PI, 0);
+  wrapper.position.copy(baseWeaponPos);
+  wrapper.rotation.copy(baseWeaponRot);
 
   wrapper.traverse((child) => {
     if (child.isMesh) {
       child.castShadow = false;
       child.receiveShadow = false;
-      child.frustumCulled = false; // Чтобы анимированные части рук/клинка не пропадали
+      child.frustumCulled = false;
     }
   });
 
@@ -331,7 +338,6 @@ function equipWeapon(name) {
   currentWeaponMesh = wrapper;
   currentWeaponName = name;
 
-  // Анимации
   currentAnimations = weaponData.animations || [];
   currentActions = {};
   inspectAction = null;
@@ -352,11 +358,9 @@ function equipWeapon(name) {
 
     if (!inspectAction) inspectAction = currentActions[currentAnimations[0].name];
     if (!fireAction) fireAction = currentActions[currentAnimations[currentAnimations.length - 1].name];
-
-    // Автоматически проигрываем первую анимацию при доставании
-    playInspect();
   }
 
+  playInspect();
   updateAnimList();
   applySkin(state.selectedSkin);
 }
@@ -364,7 +368,12 @@ function equipWeapon(name) {
 function updateAnimList() {
   dom.animList.innerHTML = '';
   if (currentAnimations.length === 0) {
-    dom.animList.innerHTML = '<div class="anim-item">Нет анимаций</div>';
+    dom.animList.innerHTML = `
+      <div class="anim-item highlight" style="pointer-events:auto;cursor:pointer;padding:3px 0;" id="btn-proc-inspect">▶ Осмотр (360°)</div>
+      <div class="anim-item highlight" style="pointer-events:auto;cursor:pointer;padding:3px 0;" id="btn-proc-fire">▶ Удар / Выпад</div>
+    `;
+    document.getElementById('btn-proc-inspect')?.addEventListener('click', playInspect);
+    document.getElementById('btn-proc-fire')?.addEventListener('click', playFireAnim);
     return;
   }
   currentAnimations.forEach((clip) => {
@@ -413,6 +422,9 @@ function playInspect() {
     inspectAction.setLoop(THREE.LoopOnce);
     inspectAction.clampWhenFinished = true;
     inspectAction.play();
+  } else {
+    proceduralAnim.type = 'inspect';
+    proceduralAnim.progress = 0;
   }
 }
 
@@ -423,6 +435,9 @@ function playFireAnim() {
     fireAction.setLoop(THREE.LoopOnce);
     fireAction.clampWhenFinished = true;
     fireAction.play();
+  } else {
+    proceduralAnim.type = 'fire';
+    proceduralAnim.progress = 0;
   }
 }
 
@@ -504,7 +519,7 @@ function spawnBulletHole(point, normal) {
 }
 
 // ============================================================
-// Боты / Агенты (bot.glb или заглушка)
+// Боты / Агенты (bot.glb или капсулы)
 // ============================================================
 const bots = [];
 const BOT_COUNT = 5;
@@ -572,7 +587,7 @@ function rebuildBotsWithAgent() {
   }
 }
 
-function createBot(index) {
+function createBot() {
   const group = new THREE.Group();
   const mixer = buildBotVisual(group);
   scene.add(group);
@@ -597,11 +612,16 @@ function createBot(index) {
 
 function pickPatrolTarget(bot) {
   const angle = Math.random() * Math.PI * 2;
-  const radius = 5 + Math.random() * 15;
+  const radius = 4 + Math.random() * 12;
   const tx = state.spawnPoint.x + Math.cos(angle) * radius;
   const tz = state.spawnPoint.z + Math.sin(angle) * radius;
   const ty = findGroundY(tx, tz, bot.mesh.position.y);
-  bot.patrolTarget.set(tx, ty, tz);
+  // Не забираемся на высокие крыши
+  if (Math.abs(ty - state.spawnPoint.y) < 3.5) {
+    bot.patrolTarget.set(tx, ty, tz);
+  } else {
+    bot.patrolTarget.copy(state.spawnPoint);
+  }
   bot.patrolTimer = 2 + Math.random() * 4;
 }
 
@@ -617,10 +637,15 @@ function damageBot(bot, amount) {
 
 function respawnBot(bot) {
   const angle = Math.random() * Math.PI * 2;
-  const radius = 8 + Math.random() * 15;
+  const radius = 6 + Math.random() * 12;
   const bx = state.spawnPoint.x + Math.cos(angle) * radius;
   const bz = state.spawnPoint.z + Math.sin(angle) * radius;
-  const by = findGroundY(bx, bz, state.spawnPoint.y);
+  let by = findGroundY(bx, bz, state.spawnPoint.y);
+
+  // Если точка попала на крышу, спавним на уровне игрока
+  if (Math.abs(by - state.spawnPoint.y) > 4) {
+    by = state.spawnPoint.y;
+  }
 
   bot.mesh.position.set(bx, by, bz);
   bot.hp = bot.maxHp;
@@ -646,8 +671,14 @@ function updateBots(dt) {
     toTarget.y = 0;
     if (toTarget.length() > 0.5) {
       toTarget.normalize();
-      bot.mesh.position.addScaledVector(toTarget, bot.speed * dt);
-      bot.mesh.position.y = findGroundY(bot.mesh.position.x, bot.mesh.position.z, bot.mesh.position.y);
+      const nextX = bot.mesh.position.x + toTarget.x * bot.speed * dt;
+      const nextZ = bot.mesh.position.z + toTarget.z * bot.speed * dt;
+      const nextY = findGroundY(nextX, nextZ, bot.mesh.position.y);
+      if (Math.abs(nextY - bot.mesh.position.y) < 2.0) {
+        bot.mesh.position.set(nextX, nextY, nextZ);
+      } else {
+        pickPatrolTarget(bot);
+      }
     }
 
     const toPlayer = new THREE.Vector3().subVectors(camera.position, bot.mesh.position);
@@ -671,7 +702,7 @@ function updateBots(dt) {
   }
 }
 
-for (let i = 0; i < BOT_COUNT; i++) createBot(i);
+for (let i = 0; i < BOT_COUNT; i++) createBot();
 
 // ============================================================
 // HUD и Меню
@@ -719,7 +750,6 @@ dom.btnPlay.addEventListener('click', () => {
   }
 
   teleportPlayerToSpawn();
-  // Если загружен нож — сразу берём выбранный нож, чтобы проверить анимации
   const startItem = assets.weapons[state.selectedKnife] && !assets.weapons[state.selectedKnife].isPlaceholder
     ? state.selectedKnife
     : state.selectedWeapon;
@@ -856,7 +886,7 @@ dom.btnSwitch.addEventListener('touchstart', (e) => {
 });
 
 // ============================================================
-// Физика игрока и рендер
+// Физика игрока и рендер-цикл
 // ============================================================
 function updatePlayer(dt) {
   camera.rotation.order = 'YXZ';
@@ -917,6 +947,44 @@ function animate() {
 
   if (currentMixer) currentMixer.update(dt);
 
+  // Анимации кодом (осмотр, удар и покачивание при ходьбе)
+  if (currentWeaponMesh && state.phase === 'playing') {
+    const speed = Math.hypot(playerVelocity.x, playerVelocity.z);
+    if (speed > 0.5 && playerOnFloor && !proceduralAnim.type) {
+      walkBobTimer += dt * 10;
+      currentWeaponMesh.position.x = baseWeaponPos.x + Math.cos(walkBobTimer * 0.5) * 0.015;
+      currentWeaponMesh.position.y = baseWeaponPos.y + Math.abs(Math.sin(walkBobTimer)) * 0.015;
+    } else if (!proceduralAnim.type) {
+      currentWeaponMesh.position.lerp(baseWeaponPos, dt * 10);
+    }
+
+    if (proceduralAnim.type === 'inspect') {
+      proceduralAnim.progress += dt * 1.4;
+      const p = proceduralAnim.progress;
+      if (p >= 1) {
+        proceduralAnim.type = null;
+        currentWeaponMesh.position.copy(baseWeaponPos);
+        currentWeaponMesh.rotation.copy(baseWeaponRot);
+      } else {
+        const wave = Math.sin(p * Math.PI);
+        currentWeaponMesh.position.set(baseWeaponPos.x - wave * 0.08, baseWeaponPos.y + wave * 0.08, baseWeaponPos.z);
+        currentWeaponMesh.rotation.set(wave * 0.4, Math.PI + p * Math.PI * 2, wave * 0.5);
+      }
+    } else if (proceduralAnim.type === 'fire') {
+      proceduralAnim.progress += dt * 4.5;
+      const p = proceduralAnim.progress;
+      if (p >= 1) {
+        proceduralAnim.type = null;
+        currentWeaponMesh.position.copy(baseWeaponPos);
+        currentWeaponMesh.rotation.copy(baseWeaponRot);
+      } else {
+        const thrust = Math.sin(p * Math.PI);
+        currentWeaponMesh.position.set(baseWeaponPos.x - thrust * 0.05, baseWeaponPos.y + thrust * 0.03, baseWeaponPos.z - thrust * 0.22);
+        currentWeaponMesh.rotation.set(-thrust * 0.35, Math.PI, 0);
+      }
+    }
+  }
+
   if (state.phase === 'playing') {
     for (let i = 0; i < STEPS_PER_FRAME; i++) {
       updatePlayer(dt / STEPS_PER_FRAME);
@@ -934,3 +1002,4 @@ window.addEventListener('resize', () => {
 });
 
 animate();
+
