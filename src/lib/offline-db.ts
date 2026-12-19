@@ -1,3 +1,4 @@
+
 const DB_NAME = 'ks_offline_tt_db';
 const STORE_NAME = 'posts';
 const DB_VERSION = 1;
@@ -7,10 +8,12 @@ export interface OfflinePost {
   author: string;
   caption: string;
   sound: string;
+  trackId?: string;
+  pinned?: boolean;
   views: number;
   likes: number;
   liked: boolean;
-  viralScore: number; // 1 = обычный пост, 2 = хороший, 3 = залёт в реки
+  viralScore: number;
   bgGradient: string;
   emoji: string;
   mediaBlob?: Blob;
@@ -44,6 +47,7 @@ export async function getAllPosts(): Promise<OfflinePost[]> {
         ...p,
         views: typeof p.views === 'number' ? p.views : p.likes * 7 + 12,
         viralScore: typeof p.viralScore === 'number' ? p.viralScore : 1,
+        pinned: Boolean(p.pinned),
       }));
       items.sort((a, b) => b.createdAt - a.createdAt);
       resolve(items);
@@ -73,4 +77,3 @@ export async function deletePostFromDB(id: string): Promise<void> {
     tx.onerror = () => reject(tx.error);
   });
 }
-
