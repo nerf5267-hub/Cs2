@@ -16,6 +16,9 @@ import {
   Eye,
   Flame,
   Bell,
+  Camera,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { OfflinePost, getAllPosts, savePost, deletePostFromDB } from './lib/offline-db';
 
@@ -90,7 +93,7 @@ const DEFAULT_POSTS: OfflinePost[] = [
 function formatCount(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
   if (n >= 10_000) return Math.floor(n / 1000) + 'K';
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
+  if (n >= 1_000) return (n / 1000).toFixed(1) + 'K';
   return String(n);
 }
 
@@ -102,6 +105,16 @@ export default function App() {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [isMuted, setIsMuted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+
+  // Профиль: никнейм и аватарка (сохраняются в localStorage)
+  const [username, setUsername] = useState<string>(() => {
+    return localStorage.getItem('ks_profile_username') || '@я_создатель';
+  });
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(() => {
+    return localStorage.getItem('ks_profile_avatar');
+  });
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [nameInput, setNameInput] = useState(username);
 
   const [followers, setFollowers] = useState<number>(() => {
     const saved = localStorage.getItem('ks_followers_count');
@@ -124,9 +137,13 @@ export default function App() {
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const postsRef = useRef<OfflinePost[]>([]);
   postsRef.current = posts;
+  const usernameRef = useRef(username);
+  usernameRef.current = username;
 
-  // Постоянный кэш blob-ссылок: не пересоздаётся при обновлении лайков/просмотров!
   const blobUrlCacheRef = useRef<Record<string, string>>({});
+
+  const isMyPost = (p: OfflinePost) =>
+    p.author === username || p.author === '@я_создатель' || !p.id.startsWith('default-');
 
   const getMediaUrl = (post: OfflinePost): string | undefined => {
     if (!post.mediaBlob) return undefined;
@@ -140,9 +157,61 @@ export default function App() {
     localStorage.setItem('ks_followers_count', String(followers));
   }, [followers]);
 
+  // Смена аватарки (сжимаем через canvas, чтобы без проблем сохранилась оффлайн)
+  const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const img = new Image();
+    const tempUrl = URL.createObjectURL(file);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      const size = 256;
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        setAvatarUrl(dataUrl);
+        try {
+          localStorage.setItem('ks_profile_avatar', dataUrl);
+        } catch {}
+      }
+      URL.revokeObjectURL(tempUrl);
+    };
+    img.src = tempUrl;
+  };
+
+  // Сохранение нового ника и обновление во всех своих постах
+  const saveNewUsername = async () => {
+    let clean = nameInput.trim();
+    if (!clean) return;
+    if (!clean.startsWith('@')) clean = '@' + clean;
+
+    setUsername(clean);
+    setNameInput(clean);
+    setIsEditingName(false);
+    localStorage.setItem('ks_profile_username', clean);
+
+    const updatedPosts = await Promise.all(
+      posts.map(async (p) => {
+        if (!p.id.startsWith('default-')) {
+          const next = { ...p, author: clean };
+          await savePost(next).catch(() => {});
+          return next;
+        }
+        return p;
+      })
+    );
+    setPosts(updatedPosts);
+  };
+
   const rebuildFeedOrder = (list: OfflinePost[], mode: 'recs' | 'mine') => {
-    const filtered =
-      mode === 'mine' ? list.filter((p) => p.author === '@я_создатель') : [...list];
+    const filtered = mode === 'mine' ? list.filter((p) => !p.id.startsWith('default-')) : [...list];
     if (mode === 'recs') {
       filtered.sort((a, b) => {
         const aFresh = Date.now() - a.createdAt < 120000 ? 5000 : 0;
@@ -172,7 +241,7 @@ export default function App() {
           let newSubs = 0;
           const updated = await Promise.all(
             dbPosts.map(async (p) => {
-              if (p.author !== '@я_создатель') return p;
+              if (p.id.startsWith('default-')) return p;
               const mult = p.viralScore === 3 ? 18 : p.viralScore === 2 ? 4 : 0.7;
               const addedViews = Math.floor(minutesAway * mult * (0.7 + Math.random() * 0.8));
               if (addedViews <= 0) return p;
@@ -206,12 +275,12 @@ export default function App() {
     })();
   }, []);
 
-  // Таймер ботов (не трогает видеоплеер и порядок ленты во время просмотра!)
+  // Таймер ботов
   useEffect(() => {
     const interval = setInterval(async () => {
       localStorage.setItem('ks_last_active_ts', String(Date.now()));
       const current = postsRef.current;
-      const myPosts = current.filter((p) => p.author === '@я_создатель');
+      const myPosts = current.filter((p) => !p.id.startsWith('default-'));
       if (myPosts.length === 0) return;
 
       const weighted: OfflinePost[] = [];
@@ -256,7 +325,7 @@ export default function App() {
       } else if (addedLikes > 0 && Math.random() < 0.22) {
         const subGain = target.viralScore === 3 ? Math.floor(1 + Math.random() * 4) : 1;
         setFollowers((f) => f + subGain);
-        setBotToast(`${botName} подписался на тебя (+${subGain})`);
+        setBotToast(`${botName} подписался на ${usernameRef.current} (+${subGain})`);
         setTimeout(() => setBotToast(null), 2800);
       }
 
@@ -274,20 +343,17 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // Собираем список постов по стабильному feedOrder
   const displayedPosts = React.useMemo(() => {
     const map = new Map(posts.map((p) => [p.id, p]));
     const ordered = feedOrder.map((id) => map.get(id)).filter(Boolean) as OfflinePost[];
-    // Если появились новые посты, которых ещё нет в feedOrder
     posts.forEach((p) => {
-      if (!feedOrder.includes(p.id) && (feedMode === 'recs' || p.author === '@я_создатель')) {
+      if (!feedOrder.includes(p.id) && (feedMode === 'recs' || !p.id.startsWith('default-'))) {
         ordered.unshift(p);
       }
     });
     return ordered;
   }, [posts, feedOrder, feedMode]);
 
-  // Автовоспроизведение запускается ТОЛЬКО при смене слайда, вкладки или кнопки звука
   useEffect(() => {
     displayedPosts.forEach((p, idx) => {
       const vid = videoRefs.current[p.id];
@@ -378,9 +444,9 @@ export default function App() {
 
     const newPost: OfflinePost = {
       id: Date.now().toString() + Math.random().toString(36).slice(2, 6),
-      author: '@я_создатель',
+      author: username,
       caption: caption.trim() || 'Новый клип в КС',
-      sound: sound.trim() || 'Оригинальный звук',
+      sound: sound.trim() || `Оригинальный звук — ${username}`,
       views: 1,
       likes: 0,
       liked: false,
@@ -421,7 +487,7 @@ export default function App() {
           ...p,
           comments: [
             ...p.comments,
-            { id: Date.now().toString(), user: '@вы', text: commentText.trim() },
+            { id: Date.now().toString(), user: username, text: commentText.trim() },
           ],
         };
         return updatedPost;
@@ -455,9 +521,9 @@ export default function App() {
   };
 
   const activePost = posts.find((p) => p.id === activeCommentPostId);
-  const myPostsCount = posts.filter((p) => p.author === '@я_создатель').length;
+  const myPostsCount = posts.filter((p) => !p.id.startsWith('default-')).length;
   const totalLikes = posts
-    .filter((p) => p.author === '@я_создатель')
+    .filter((p) => !p.id.startsWith('default-'))
     .reduce((acc, p) => acc + p.likes, 0);
 
   return (
@@ -549,6 +615,7 @@ export default function App() {
             displayedPosts.map((post) => {
               const url = getMediaUrl(post);
               const isTrending = post.views >= 3000;
+              const showMyAvatar = isMyPost(post) && avatarUrl;
               return (
                 <div
                   key={post.id}
@@ -594,7 +661,9 @@ export default function App() {
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1">
-                        <span className="font-bold text-base">{post.author}</span>
+                        <span className="font-bold text-base">
+                          {isMyPost(post) ? username : post.author}
+                        </span>
                         {isTrending && (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 to-pink-600 text-white">
                             <Flame className="w-3 h-3" /> В реках
@@ -611,6 +680,18 @@ export default function App() {
                     </div>
 
                     <div className="flex flex-col items-center gap-4 pb-1">
+                      {/* Аватар автора над кнопкой лайка как в TikTok */}
+                      <button
+                        onClick={() => setTab('profile')}
+                        className="relative w-11 h-11 rounded-full border-2 border-white overflow-hidden bg-gradient-to-tr from-pink-500 to-purple-600 flex items-center justify-center font-bold text-sm shadow-md"
+                      >
+                        {showMyAvatar ? (
+                          <img src={avatarUrl!} alt="ava" className="w-full h-full object-cover" />
+                        ) : (
+                          <span>{(isMyPost(post) ? username : post.author).replace('@', '').slice(0, 2).toUpperCase()}</span>
+                        )}
+                      </button>
+
                       <button
                         onClick={() => toggleLike(post.id)}
                         className="flex flex-col items-center gap-1 active:scale-90 transition"
@@ -653,7 +734,7 @@ export default function App() {
         <div className="flex-1 overflow-y-auto pt-16 px-4 pb-6">
           <h2 className="text-xl font-bold mb-1">Новый клип (без лимитов и банов)</h2>
           <p className="text-xs text-zinc-400 mb-4">
-            Можешь выложить хоть 30 видео подряд — каждое попадёт в алгоритм рекомендаций
+            Публикуется от имени <span className="text-pink-400 font-semibold">{username}</span>
           </p>
           <form onSubmit={createPost} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
@@ -739,11 +820,57 @@ export default function App() {
       {tab === 'profile' && (
         <div className="flex-1 overflow-y-auto pt-16 px-4 pb-6">
           <div className="flex flex-col items-center text-center mb-6">
-            <div className="w-20 h-20 rounded-full bg-gradient-to-tr from-pink-500 to-purple-600 flex items-center justify-center text-3xl font-bold mb-3">
-              КС
-            </div>
-            <div className="font-bold text-lg">@я_создатель</div>
-            <div className="text-xs text-emerald-400 mt-1">● Статус аккаунта: Без ограничений</div>
+            {/* Кликабельная аватарка с загрузкой фото */}
+            <label className="relative w-24 h-24 rounded-full bg-gradient-to-tr from-pink-500 to-purple-600 flex items-center justify-center text-3xl font-bold mb-3 cursor-pointer group overflow-hidden border-2 border-pink-500/50 shadow-lg">
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="avatar" className="w-full h-full object-cover" />
+              ) : (
+                <span>{username.replace('@', '').slice(0, 2).toUpperCase()}</span>
+              )}
+              <div className="absolute inset-0 bg-black/45 flex items-center justify-center opacity-90">
+                <Camera className="w-6 h-6 text-white" />
+              </div>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={handleAvatarChange}
+                className="hidden"
+              />
+            </label>
+            <span className="text-[11px] text-zinc-400 mb-2">Нажми на фото, чтобы сменить аву</span>
+
+            {/* Редактируемый никнейм */}
+            {isEditingName ? (
+              <div className="flex items-center gap-2 mt-1">
+                <input
+                  type="text"
+                  value={nameInput}
+                  onChange={(e) => setNameInput(e.target.value)}
+                  placeholder="@denjell"
+                  autoFocus
+                  className="bg-zinc-900 border border-pink-500 rounded-xl px-3 py-1.5 text-sm font-bold text-white text-center focus:outline-none"
+                />
+                <button
+                  onClick={saveNewUsername}
+                  className="p-2 rounded-xl bg-pink-600 text-white active:scale-95"
+                >
+                  <Check className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => {
+                  setNameInput(username);
+                  setIsEditingName(true);
+                }}
+                className="flex items-center gap-1.5 font-bold text-lg hover:text-pink-400 transition"
+              >
+                <span>{username}</span>
+                <Pencil className="w-4 h-4 text-zinc-400" />
+              </button>
+            )}
+
+            <div className="text-xs text-emerald-400 mt-1.5">● Статус аккаунта: Без ограничений</div>
 
             <div className="grid grid-cols-3 gap-3 w-full mt-4 bg-zinc-900/90 p-3.5 rounded-2xl">
               <div>
