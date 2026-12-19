@@ -1,67 +1,56 @@
-import React, { useState, useEffect } from 'react';
-import { Heart, MessageCircle, PlusSquare, User, Home, Music2, Sparkles, WifiOff, Trash2 } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Heart,
+  MessageCircle,
+  PlusSquare,
+  User,
+  Home,
+  Music2,
+  Sparkles,
+  WifiOff,
+  Trash2,
+  Volume2,
+  VolumeX,
+  Video,
+  Image as ImageIcon,
+} from 'lucide-react';
+import { OfflinePost, getAllPosts, savePost, deletePostFromDB } from './lib/offline-db';
 
-interface PostItem {
-  id: string;
-  author: string;
-  caption: string;
-  sound: string;
-  likes: number;
-  liked: boolean;
-  bgGradient: string;
-  emoji: string;
-  mediaUrl?: string;
-  mediaType?: 'image' | 'video';
-  comments: { id: string; user: string; text: string }[];
-}
-
-const DEFAULT_POSTS: PostItem[] = [
+const DEFAULT_POSTS: OfflinePost[] = [
   {
-    id: '1',
+    id: 'default-1',
     author: '@ks_official',
-    caption: 'Добро пожаловать в КС! Работает полностью без интернета 🔥 Свайпай вниз',
+    caption: 'КС работает 100% оффлайн 🔥 Загружай свои видео со звуком через кнопку +',
     sound: 'КС Original Sound — Offline Beat',
     likes: 1420,
     liked: false,
     bgGradient: 'from-purple-900 via-black to-pink-900',
     emoji: '🚀',
-    comments: [{ id: 'c1', user: 'admin', text: 'Первый оффлайн клип запущен!' }],
+    comments: [{ id: 'c1', user: 'admin', text: 'Оффлайн-база IndexedDB подключена!' }],
+    createdAt: 1,
   },
   {
-    id: '2',
+    id: 'default-2',
     author: '@night_coder',
-    caption: 'Когда собрал свой TikTok с телефона через GitHub и Vercel 😎',
+    caption: 'Нажми на значок динамика сверху, чтобы включить звук для всех видео 🔊',
     sound: 'Phonk Drift 2026 (No Internet)',
     likes: 894,
     liked: false,
     bgGradient: 'from-emerald-950 via-zinc-950 to-cyan-950',
-    emoji: '💻',
+    emoji: '🎧',
     comments: [],
-  },
-  {
-    id: '3',
-    author: '@meme_station',
-    caption: 'Двойной тап по экрану ставит лайк ❤️ Проверь прямо сейчас!',
-    sound: 'Retro Synthwave Loop',
-    likes: 3210,
-    liked: false,
-    bgGradient: 'from-amber-950 via-black to-red-950',
-    emoji: '⚡',
-    comments: [],
+    createdAt: 2,
   },
 ];
 
 export default function App() {
   const [tab, setTab] = useState<'feed' | 'create' | 'profile'>('feed');
-  const [posts, setPosts] = useState<PostItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('ks_offline_posts_v1');
-      return saved ? JSON.parse(saved) : DEFAULT_POSTS;
-    } catch {
-      return DEFAULT_POSTS;
-    }
-  });
+  const [posts, setPosts] = useState<OfflinePost[]>([]);
+  const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [isMuted, setIsMuted] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+
   const [activeCommentPostId, setActiveCommentPostId] = useState<string | null>(null);
   const [commentText, setCommentText] = useState('');
   const [heartAnimId, setHeartAnimId] = useState<string | null>(null);
@@ -70,16 +59,64 @@ export default function App() {
   const [caption, setCaption] = useState('');
   const [sound, setSound] = useState('Оригинальный звук — КС');
   const [emoji, setEmoji] = useState('🔥');
-  const [mediaPreview, setMediaPreview] = useState<string | undefined>(undefined);
-  const [mediaType, setMediaType] = useState<'image' | 'video' | undefined>(undefined);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined);
+  const [previewType, setPreviewType] = useState<'image' | 'video' | undefined>(undefined);
+  const [saving, setSaving] = useState(false);
 
+  const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+
+  // Загрузка постов из IndexedDB при запуске
   useEffect(() => {
-    try {
-      localStorage.setItem('ks_offline_posts_v1', JSON.stringify(posts));
-    } catch {
-      // Если файл слишком большой для localStorage, позже переключим на IndexedDB
-    }
+    (async () => {
+      try {
+        const dbPosts = await getAllPosts();
+        if (dbPosts.length === 0) {
+          for (const p of DEFAULT_POSTS) {
+            await savePost(p);
+          }
+          setPosts(DEFAULT_POSTS);
+        } else {
+          setPosts(dbPosts);
+        }
+      } catch {
+        setPosts(DEFAULT_POSTS);
+      }
+    })();
+  }, []);
+
+  // Генерация временных ссылок для Blob-видео и картинок
+  useEffect(() => {
+    const nextUrls: Record<string, string> = {};
+    posts.forEach((p) => {
+      if (p.mediaBlob) {
+        nextUrls[p.id] = URL.createObjectURL(p.mediaBlob);
+      }
+    });
+    setMediaUrls(nextUrls);
+
+    return () => {
+      Object.values(nextUrls).forEach((url) => URL.revokeObjectURL(url));
+    };
   }, [posts]);
+
+  // Автовоспроизведение только активного видео
+  useEffect(() => {
+    posts.forEach((p, idx) => {
+      const vid = videoRefs.current[p.id];
+      if (!vid) return;
+      if (tab === 'feed' && idx === activeIndex) {
+        vid.muted = isMuted;
+        vid.play().catch(() => {
+          // Если браузер заблокировал автоплей со звуком до клика, запускаем без звука
+          vid.muted = true;
+          vid.play().catch(() => {});
+        });
+      } else {
+        vid.pause();
+      }
+    });
+  }, [activeIndex, posts, isMuted, tab]);
 
   useEffect(() => {
     const onOffline = () => setIsOffline(true);
@@ -92,18 +129,31 @@ export default function App() {
     };
   }, []);
 
-  const toggleLike = (id: string, forceLike = false) => {
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const container = e.currentTarget;
+    const idx = Math.round(container.scrollTop / container.clientHeight);
+    if (idx !== activeIndex) {
+      setActiveIndex(idx);
+    }
+  };
+
+  const toggleLike = async (id: string, forceLike = false) => {
+    let updatedPost: OfflinePost | undefined;
     setPosts((prev) =>
       prev.map((p) => {
         if (p.id !== id) return p;
         const nextLiked = forceLike ? true : !p.liked;
-        return {
+        updatedPost = {
           ...p,
           liked: nextLiked,
           likes: nextLiked ? (p.liked ? p.likes : p.likes + 1) : p.likes - 1,
         };
+        return updatedPost;
       })
     );
+    if (updatedPost) {
+      await savePost(updatedPost).catch(() => {});
+    }
   };
 
   const handleDoubleTap = (id: string) => {
@@ -112,21 +162,20 @@ export default function App() {
     setTimeout(() => setHeartAnimId(null), 700);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const isVideo = file.type.startsWith('video/');
-    const reader = new FileReader();
-    reader.onload = () => {
-      setMediaPreview(reader.result as string);
-      setMediaType(isVideo ? 'video' : 'image');
-    };
-    reader.readAsDataURL(file);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+
+    setSelectedFile(file);
+    setPreviewUrl(URL.createObjectURL(file));
+    setPreviewType(file.type.startsWith('video/') ? 'video' : 'image');
   };
 
-  const createPost = (e: React.FormEvent) => {
+  const createPost = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!caption.trim() && !mediaPreview) return;
+    if (!caption.trim() && !selectedFile) return;
+    setSaving(true);
 
     const gradients = [
       'from-indigo-950 via-black to-purple-950',
@@ -134,47 +183,72 @@ export default function App() {
       'from-teal-950 via-black to-blue-950',
     ];
 
-    const newPost: PostItem = {
+    const newPost: OfflinePost = {
       id: Date.now().toString(),
       author: '@я_создатель',
-      caption: caption.trim() || 'Новый пост в КС',
+      caption: caption.trim() || 'Новый клип в КС',
       sound: sound.trim() || 'Оригинальный звук',
       likes: 1,
       liked: true,
       bgGradient: gradients[Math.floor(Math.random() * gradients.length)],
       emoji,
-      mediaUrl: mediaPreview,
-      mediaType,
+      mediaBlob: selectedFile || undefined,
+      mediaType: previewType,
       comments: [],
+      createdAt: Date.now(),
     };
 
-    setPosts([newPost, ...posts]);
-    setCaption('');
-    setMediaPreview(undefined);
-    setMediaType(undefined);
-    setTab('feed');
+    try {
+      await savePost(newPost);
+      setPosts((prev) => [newPost, ...prev]);
+      setCaption('');
+      setSelectedFile(null);
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(undefined);
+      setPreviewType(undefined);
+      setActiveIndex(0);
+      setTab('feed');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const addComment = (postId: string) => {
+  const addComment = async (postId: string) => {
     if (!commentText.trim()) return;
+    let updatedPost: OfflinePost | undefined;
     setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId
-          ? {
-              ...p,
-              comments: [
-                ...p.comments,
-                { id: Date.now().toString(), user: '@вы', text: commentText.trim() },
-              ],
-            }
-          : p
-      )
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        updatedPost = {
+          ...p,
+          comments: [
+            ...p.comments,
+            { id: Date.now().toString(), user: '@вы', text: commentText.trim() },
+          ],
+        };
+        return updatedPost;
+      })
     );
     setCommentText('');
+    if (updatedPost) {
+      await savePost(updatedPost).catch(() => {});
+    }
   };
 
-  const deletePost = (id: string) => {
+  const deletePost = async (id: string) => {
+    await deletePostFromDB(id).catch(() => {});
     setPosts((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const toggleVideoPlay = (id: string) => {
+    const vid = videoRefs.current[id];
+    if (!vid) return;
+    if (vid.paused) {
+      vid.muted = isMuted;
+      vid.play().catch(() => {});
+    } else {
+      vid.pause();
+    }
   };
 
   const activePost = posts.find((p) => p.id === activeCommentPostId);
@@ -182,137 +256,180 @@ export default function App() {
   return (
     <div className="flex flex-col h-full w-full bg-black text-white relative">
       {/* Верхняя панель */}
-      <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-4 pt-3 pb-2 bg-gradient-to-b from-black/80 to-transparent pointer-events-none">
+      <div className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-4 pt-3 pb-2 bg-gradient-to-b from-black/80 to-transparent">
         <div className="flex items-center gap-1.5 font-bold text-lg tracking-wide">
           <Sparkles className="w-5 h-5 text-pink-500" />
           <span>КС</span>
         </div>
-        <div className="flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full bg-white/10 backdrop-blur-md">
-          <WifiOff className="w-3.5 h-3.5 text-emerald-400" />
-          <span>{isOffline ? 'Оффлайн режим' : 'Готов к оффлайну'}</span>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsMuted((m) => !m)}
+            className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-white/15 backdrop-blur-md active:scale-95 transition"
+          >
+            {isMuted ? (
+              <>
+                <VolumeX className="w-3.5 h-3.5 text-red-400" />
+                <span>Без звука</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Звук вкл</span>
+              </>
+            )}
+          </button>
+
+          <div className="flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-white/10 backdrop-blur-md">
+            <WifiOff className="w-3.5 h-3.5 text-emerald-400" />
+            <span>{isOffline ? 'Оффлайн' : 'Кэш ОК'}</span>
+          </div>
         </div>
       </div>
 
       {/* Вкладка ЛЕНТА */}
       {tab === 'feed' && (
-        <div className="flex-1 overflow-y-scroll snap-y snap-mandatory no-scrollbar">
-          {posts.map((post) => (
-            <div
-              key={post.id}
-              onDoubleClick={() => handleDoubleTap(post.id)}
-              className={`relative h-full w-full snap-start flex flex-col justify-end bg-gradient-to-br ${post.bgGradient} overflow-hidden`}
-            >
-              {/* Медиа или центральная карточка */}
-              {post.mediaUrl ? (
-                post.mediaType === 'video' ? (
-                  <video
-                    src={post.mediaUrl}
-                    className="absolute inset-0 w-full h-full object-cover"
-                    loop
-                    muted
-                    autoPlay
-                    playsInline
-                  />
+        <div
+          onScroll={handleScroll}
+          className="flex-1 overflow-y-scroll snap-y snap-mandatory no-scrollbar"
+        >
+          {posts.map((post) => {
+            const url = mediaUrls[post.id];
+            return (
+              <div
+                key={post.id}
+                onDoubleClick={() => handleDoubleTap(post.id)}
+                onClick={() => post.mediaType === 'video' && toggleVideoPlay(post.id)}
+                className={`relative h-full w-full snap-start flex flex-col justify-end bg-gradient-to-br ${post.bgGradient} overflow-hidden`}
+              >
+                {url ? (
+                  post.mediaType === 'video' ? (
+                    <video
+                      ref={(el) => {
+                        videoRefs.current[post.id] = el;
+                      }}
+                      src={url}
+                      className="absolute inset-0 w-full h-full object-cover"
+                      loop
+                      playsInline
+                    />
+                  ) : (
+                    <img
+                      src={url}
+                      alt=""
+                      className="absolute inset-0 w-full h-full object-cover"
+                    />
+                  )
                 ) : (
-                  <img
-                    src={post.mediaUrl}
-                    alt=""
-                    className="absolute inset-0 w-full h-full object-cover"
-                  />
-                )
-              ) : (
-                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <div className="text-8xl animate-bounce select-none">{post.emoji}</div>
-                </div>
-              )}
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                    <div className="text-8xl animate-bounce select-none">{post.emoji}</div>
+                  </div>
+                )}
 
-              {/* Анимация двойного тапа */}
-              {heartAnimId === post.id && (
-                <div className="absolute inset-0 flex items-center justify-center z-30 pointer-events-none">
-                  <Heart className="w-28 h-28 text-pink-500 fill-pink-500 animate-ping" />
-                </div>
-              )}
+                {heartAnimId === post.id && (
+                  <div className="absolute inset-0 flex items-center justify-center z-30 pointer-events-none">
+                    <Heart className="w-28 h-28 text-pink-500 fill-pink-500 animate-ping" />
+                  </div>
+                )}
 
-              {/* Затемнение снизу */}
-              <div className="absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/95 via-black/50 to-transparent pointer-events-none" />
+                <div className="absolute inset-x-0 bottom-0 h-64 bg-gradient-to-t from-black/95 via-black/50 to-transparent pointer-events-none" />
 
-              {/* Нижний блок с описанием и кнопками */}
-              <div className="relative z-10 flex items-end justify-between px-4 pb-6 gap-3">
-                <div className="flex-1 min-w-0">
-                  <div className="font-bold text-base mb-1">{post.author}</div>
-                  <p className="text-sm text-zinc-200 leading-snug mb-3 break-words">
-                    {post.caption}
-                  </p>
-                  <div className="flex items-center gap-2 text-xs text-zinc-300 bg-white/10 w-fit max-w-full px-3 py-1.5 rounded-full backdrop-blur-sm">
-                    <Music2 className="w-3.5 h-3.5 shrink-0 text-pink-400" />
-                    <span className="truncate">{post.sound}</span>
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative z-10 flex items-end justify-between px-4 pb-6 gap-3"
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-base mb-1">{post.author}</div>
+                    <p className="text-sm text-zinc-200 leading-snug mb-3 break-words">
+                      {post.caption}
+                    </p>
+                    <div className="flex items-center gap-2 text-xs text-zinc-300 bg-white/10 w-fit max-w-full px-3 py-1.5 rounded-full backdrop-blur-sm">
+                      <Music2 className="w-3.5 h-3.5 shrink-0 text-pink-400" />
+                      <span className="truncate">{post.sound}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col items-center gap-5 pb-1">
+                    <button
+                      onClick={() => toggleLike(post.id)}
+                      className="flex flex-col items-center gap-1 active:scale-90 transition"
+                    >
+                      <div className="p-2.5 rounded-full bg-white/10 backdrop-blur-md">
+                        <Heart
+                          className={`w-7 h-7 ${
+                            post.liked ? 'text-pink-500 fill-pink-500' : 'text-white'
+                          }`}
+                        />
+                      </div>
+                      <span className="text-xs font-semibold">{post.likes}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setActiveCommentPostId(post.id)}
+                      className="flex flex-col items-center gap-1 active:scale-90 transition"
+                    >
+                      <div className="p-2.5 rounded-full bg-white/10 backdrop-blur-md">
+                        <MessageCircle className="w-7 h-7 text-white" />
+                      </div>
+                      <span className="text-xs font-semibold">{post.comments.length}</span>
+                    </button>
                   </div>
                 </div>
-
-                {/* Правая панель действий */}
-                <div className="flex flex-col items-center gap-5 pb-1">
-                  <button
-                    onClick={() => toggleLike(post.id)}
-                    className="flex flex-col items-center gap-1 active:scale-90 transition"
-                  >
-                    <div className="p-2.5 rounded-full bg-white/10 backdrop-blur-md">
-                      <Heart
-                        className={`w-7 h-7 ${
-                          post.liked ? 'text-pink-500 fill-pink-500' : 'text-white'
-                        }`}
-                      />
-                    </div>
-                    <span className="text-xs font-semibold">{post.likes}</span>
-                  </button>
-
-                  <button
-                    onClick={() => setActiveCommentPostId(post.id)}
-                    className="flex flex-col items-center gap-1 active:scale-90 transition"
-                  >
-                    <div className="p-2.5 rounded-full bg-white/10 backdrop-blur-md">
-                      <MessageCircle className="w-7 h-7 text-white" />
-                    </div>
-                    <span className="text-xs font-semibold">{post.comments.length}</span>
-                  </button>
-                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
       {/* Вкладка СОЗДАТЬ */}
       {tab === 'create' && (
         <div className="flex-1 overflow-y-auto pt-16 px-4 pb-6">
-          <h2 className="text-xl font-bold mb-4">Новый пост (сохранится оффлайн)</h2>
+          <h2 className="text-xl font-bold mb-4">Создать клип (со звуком)</h2>
           <form onSubmit={createPost} className="space-y-4">
-            <div>
-              <label className="block text-xs text-zinc-400 mb-1.5">Фото или видео с телефона</label>
-              <input
-                type="file"
-                accept="image/*,video/*"
-                onChange={handleFileChange}
-                className="w-full text-sm text-zinc-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-pink-600 file:text-white file:font-semibold"
-              />
+            <div className="grid grid-cols-2 gap-3">
+              {/* Кнопка съёмки сразу на камеру */}
+              <label className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl bg-gradient-to-br from-pink-600/30 to-purple-600/30 border border-pink-500/40 cursor-pointer active:scale-95 transition">
+                <Video className="w-7 h-7 text-pink-400" />
+                <span className="text-xs font-semibold text-center">Снять видео на камеру</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  capture="environment"
+                  onChange={handleFilePick}
+                  className="hidden"
+                />
+              </label>
+
+              {/* Кнопка выбора из галереи */}
+              <label className="flex flex-col items-center justify-center gap-2 p-4 rounded-2xl bg-zinc-900 border border-zinc-800 cursor-pointer active:scale-95 transition">
+                <ImageIcon className="w-7 h-7 text-purple-400" />
+                <span className="text-xs font-semibold text-center">Выбрать из галереи</span>
+                <input
+                  type="file"
+                  accept="video/*,image/*"
+                  onChange={handleFilePick}
+                  className="hidden"
+                />
+              </label>
             </div>
 
-            {mediaPreview && (
-              <div className="relative rounded-2xl overflow-hidden bg-zinc-900 max-h-56 flex items-center justify-center">
-                {mediaType === 'video' ? (
-                  <video src={mediaPreview} className="max-h-56 w-auto" controls />
+            {previewUrl && (
+              <div className="relative rounded-2xl overflow-hidden bg-zinc-900 max-h-60 flex items-center justify-center">
+                {previewType === 'video' ? (
+                  <video src={previewUrl} className="max-h-60 w-auto" controls />
                 ) : (
-                  <img src={mediaPreview} alt="preview" className="max-h-56 w-auto" />
+                  <img src={previewUrl} alt="preview" className="max-h-60 w-auto" />
                 )}
               </div>
             )}
 
             <div>
-              <label className="block text-xs text-zinc-400 mb-1.5">Текст / описание</label>
+              <label className="block text-xs text-zinc-400 mb-1.5">Описание клипа</label>
               <textarea
                 value={caption}
                 onChange={(e) => setCaption(e.target.value)}
-                rows={3}
-                placeholder="Напиши что-нибудь крутое..."
+                rows={2}
+                placeholder="Напиши описание..."
                 className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3 text-sm text-white focus:outline-none focus:border-pink-500"
               />
             </div>
@@ -341,9 +458,10 @@ export default function App() {
 
             <button
               type="submit"
-              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 font-bold text-sm active:scale-98 transition"
+              disabled={saving}
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-pink-600 to-purple-600 font-bold text-sm active:scale-98 transition disabled:opacity-50"
             >
-              Опубликовать в КС
+              {saving ? 'Сохраняю в память...' : 'Опубликовать в КС'}
             </button>
           </form>
         </div>
@@ -357,7 +475,7 @@ export default function App() {
               КС
             </div>
             <div className="font-bold text-lg">@я_создатель</div>
-            <div className="text-xs text-zinc-400 mt-1">Локальный оффлайн-аккаунт</div>
+            <div className="text-xs text-zinc-400 mt-1">Хранилище IndexedDB (без лимита 5 МБ)</div>
             <div className="flex gap-6 mt-4 bg-zinc-900/80 px-6 py-3 rounded-2xl">
               <div>
                 <div className="font-bold text-base">{posts.length}</div>
@@ -372,7 +490,7 @@ export default function App() {
             </div>
           </div>
 
-          <h3 className="text-sm font-semibold text-zinc-400 mb-3">Все посты в памяти</h3>
+          <h3 className="text-sm font-semibold text-zinc-400 mb-3">Сохранённые клипы</h3>
           <div className="space-y-2.5">
             {posts.map((p) => (
               <div
@@ -380,8 +498,13 @@ export default function App() {
                 className="flex items-center justify-between bg-zinc-900 border border-zinc-800 rounded-xl p-3"
               >
                 <div className="min-w-0 pr-3">
-                  <div className="text-sm font-medium truncate">{p.caption}</div>
-                  <div className="text-xs text-zinc-500">❤️ {p.likes} • 💬 {p.comments.length}</div>
+                  <div className="text-sm font-medium truncate">
+                    {p.mediaType === 'video' ? '🎬 ' : p.mediaType === 'image' ? '🖼️ ' : ''}
+                    {p.caption}
+                  </div>
+                  <div className="text-xs text-zinc-500">
+                    ❤️ {p.likes} • 💬 {p.comments.length}
+                  </div>
                 </div>
                 <button
                   onClick={() => deletePost(p.id)}
