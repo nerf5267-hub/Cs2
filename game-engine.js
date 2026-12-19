@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { Octree } from 'three/addons/math/Octree.js';
 import { Capsule } from 'three/addons/math/Capsule.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
 // ============================================================
 // Глобальное состояние
@@ -9,7 +10,7 @@ import { Capsule } from 'three/addons/math/Capsule.js';
 const state = {
   phase: 'loading',
   selectedWeapon: 'ak47',
-  selectedKnife: 'karambit',
+  selectedKnife: 'butterfly',
   selectedSkin: 'standard',
   hp: 100,
   ammo: 30,
@@ -50,7 +51,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87ceeb);
 scene.fog = new THREE.Fog(0x87ceeb, 40, 180);
 
-const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 500);
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.05, 500);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -61,7 +62,7 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1;
 document.body.appendChild(renderer.domElement);
 
-const ambientLight = new THREE.AmbientLight(0xffffff, 1.1);
+const ambientLight = new THREE.AmbientLight(0xffffff, 1.2);
 scene.add(ambientLight);
 
 const dirLight = new THREE.DirectionalLight(0xffeedd, 1.4);
@@ -100,6 +101,7 @@ const textureLoader = new THREE.TextureLoader(loadingManager);
 
 const assets = {
   map: null,
+  bot: null,
   weapons: { ak47: null, karambit: null, butterfly: null },
   skins: { gold: null, dragon: null },
 };
@@ -116,6 +118,17 @@ gltfLoader.load(
   }
 );
 
+// Загрузка модели агента (bot.glb)
+gltfLoader.load(
+  './bot.glb',
+  (gltf) => {
+    assets.bot = gltf;
+    rebuildBotsWithAgent();
+  },
+  undefined,
+  () => {}
+);
+
 function loadWeapon(name, path) {
   return new Promise((resolve) => {
     gltfLoader.load(
@@ -127,7 +140,7 @@ function loadWeapon(name, path) {
       undefined,
       () => {
         const placeholder = createWeaponPlaceholder(name);
-        assets.weapons[name] = { scene: placeholder, animations: [] };
+        assets.weapons[name] = { scene: placeholder, animations: [], isPlaceholder: true };
         resolve(assets.weapons[name]);
       }
     );
@@ -169,7 +182,6 @@ function findGroundY(x, z, fallbackY = 2) {
   );
   const hits = downRay.intersectObjects(arenaGroup.children, true);
   if (hits.length > 0) {
-    // Берём самую нижнюю твёрдую поверхность (пол, а не крышу)
     return hits[hits.length - 1].point.y;
   }
   return fallbackY;
@@ -189,7 +201,6 @@ function setupMap(mapScene) {
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.z);
 
-  // Автомасштаб под рост игрока (~120 метров в ширину)
   if (maxDim > 0) {
     const scale = 120 / maxDim;
     mapScene.scale.setScalar(scale);
@@ -199,7 +210,6 @@ function setupMap(mapScene) {
   const scaledBox = new THREE.Box3().setFromObject(mapScene);
   const center = scaledBox.getCenter(new THREE.Vector3());
 
-  // Центрируем карту и ставим низ на Y = 0
   mapScene.position.sub(new THREE.Vector3(center.x, scaledBox.min.y, center.z));
   mapScene.updateMatrixWorld(true);
 
@@ -216,7 +226,6 @@ function setupMap(mapScene) {
   arenaGroup.add(mapScene);
   worldOctree.fromGraphNode(mapScene);
 
-  // Находим безопасную точку пола рядом с центром карты
   let foundSafe = false;
   for (let r = 0; r <= 30; r += 3) {
     for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
@@ -244,28 +253,14 @@ function createFallbackArena() {
     new THREE.MeshStandardMaterial({ color: 0x3a3a4a, roughness: 0.8 })
   );
   floor.position.y = -0.5;
-  floor.receiveShadow = true;
   arenaGroup.add(floor);
-
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x4a4a5a, roughness: 0.7 });
-  [
-    { pos: [0, 2, -20], size: [40, 4, 1] },
-    { pos: [0, 2, 20], size: [40, 4, 1] },
-    { pos: [-20, 2, 0], size: [1, 4, 40] },
-    { pos: [20, 2, 0], size: [1, 4, 40] },
-  ].forEach(({ pos, size }) => {
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(...size), wallMat);
-    wall.position.set(...pos);
-    arenaGroup.add(wall);
-  });
-
   worldOctree.fromGraphNode(arenaGroup);
   state.spawnPoint.set(0, 0, 0);
   teleportPlayerToSpawn();
 }
 
 // ============================================================
-// Оружие, скины и анимации
+// Оружие, авто-масштаб моделей и анимации
 // ============================================================
 const weaponHolder = new THREE.Group();
 camera.add(weaponHolder);
@@ -279,10 +274,8 @@ let currentActions = {};
 let inspectAction = null;
 let fireAction = null;
 
-const weaponBasePos = new THREE.Vector3(0.25, -0.2, -0.5);
-
 function createWeaponPlaceholder(name) {
-  const geo = new THREE.BoxGeometry(0.08, 0.08, 0.5);
+  const geo = new THREE.BoxGeometry(0.06, 0.06, 0.4);
   const mat = new THREE.MeshStandardMaterial({ color: name === 'ak47' ? 0x444444 : 0xc8a84e });
   return new THREE.Mesh(geo, mat);
 }
@@ -300,20 +293,45 @@ function equipWeapon(name) {
   const weaponData = assets.weapons[name];
   if (!weaponData) return;
 
-  const model = weaponData.scene.clone(true);
-  model.position.copy(weaponBasePos);
-  model.scale.set(1, 1, 1);
-  model.traverse((child) => {
+  // Клонируем с поддержкой скелетных анимаций (руки/ножи)
+  const model = SkeletonUtils.clone(weaponData.scene);
+  const wrapper = new THREE.Group();
+  wrapper.add(model);
+
+  // Авто-калибровка размера модели под экран от первого лица
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3());
+  const maxDim = Math.max(size.x, size.y, size.z);
+
+  if (!weaponData.isPlaceholder && maxDim > 0) {
+    const targetSize = name === 'ak47' ? 0.75 : 0.45;
+    const scaleFactor = targetSize / maxDim;
+    model.scale.setScalar(scaleFactor);
+
+    model.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(model);
+    const center = scaledBox.getCenter(new THREE.Vector3());
+    model.position.sub(center);
+  }
+
+  // Позиция в правой нижней части экрана (как в CS)
+  wrapper.position.set(0.22, -0.22, -0.45);
+  wrapper.rotation.set(0, Math.PI, 0);
+
+  wrapper.traverse((child) => {
     if (child.isMesh) {
-      child.castShadow = true;
-      child.renderOrder = 1;
+      child.castShadow = false;
+      child.receiveShadow = false;
+      child.frustumCulled = false; // Чтобы анимированные части рук/клинка не пропадали
     }
   });
 
-  weaponHolder.add(model);
-  currentWeaponMesh = model;
+  weaponHolder.add(wrapper);
+  currentWeaponMesh = wrapper;
   currentWeaponName = name;
 
+  // Анимации
   currentAnimations = weaponData.animations || [];
   currentActions = {};
   inspectAction = null;
@@ -328,12 +346,15 @@ function equipWeapon(name) {
 
     for (const [clipName, action] of Object.entries(currentActions)) {
       const lower = clipName.toLowerCase();
-      if (lower.includes('inspect') || lower.includes('look')) inspectAction = action;
-      if (lower.includes('fire') || lower.includes('shoot') || lower.includes('attack')) fireAction = action;
+      if (lower.includes('inspect') || lower.includes('look') || lower.includes('idle')) inspectAction = action;
+      if (lower.includes('fire') || lower.includes('shoot') || lower.includes('attack') || lower.includes('slash') || lower.includes('hit')) fireAction = action;
     }
 
     if (!inspectAction) inspectAction = currentActions[currentAnimations[0].name];
-    if (!fireAction) fireAction = currentActions[currentAnimations[0].name];
+    if (!fireAction) fireAction = currentActions[currentAnimations[currentAnimations.length - 1].name];
+
+    // Автоматически проигрываем первую анимацию при доставании
+    playInspect();
   }
 
   updateAnimList();
@@ -347,10 +368,23 @@ function updateAnimList() {
     return;
   }
   currentAnimations.forEach((clip) => {
-    const div = document.createElement('div');
-    div.className = 'anim-item';
-    div.textContent = clip.name;
-    dom.animList.appendChild(div);
+    const btn = document.createElement('div');
+    btn.className = 'anim-item highlight';
+    btn.style.pointerEvents = 'auto';
+    btn.style.cursor = 'pointer';
+    btn.style.padding = '4px 0';
+    btn.textContent = '▶ ' + clip.name;
+    btn.addEventListener('click', () => {
+      if (currentMixer && currentActions[clip.name]) {
+        currentMixer.stopAllAction();
+        const act = currentActions[clip.name];
+        act.reset();
+        act.setLoop(THREE.LoopOnce);
+        act.clampWhenFinished = true;
+        act.play();
+      }
+    });
+    dom.animList.appendChild(btn);
   });
 }
 
@@ -374,6 +408,7 @@ function applySkin(skinName) {
 
 function playInspect() {
   if (inspectAction && currentMixer) {
+    currentMixer.stopAllAction();
     inspectAction.reset();
     inspectAction.setLoop(THREE.LoopOnce);
     inspectAction.clampWhenFinished = true;
@@ -383,6 +418,7 @@ function playInspect() {
 
 function playFireAnim() {
   if (fireAction && currentMixer) {
+    currentMixer.stopAllAction();
     fireAction.reset();
     fireAction.setLoop(THREE.LoopOnce);
     fireAction.clampWhenFinished = true;
@@ -391,7 +427,7 @@ function playFireAnim() {
 }
 
 // ============================================================
-// Стрельба
+// Стрельба и удар ножом
 // ============================================================
 const raycaster = new THREE.Raycaster();
 const muzzleFlashLight = new THREE.PointLight(0xffaa44, 0, 10);
@@ -428,7 +464,13 @@ function shoot() {
     }
 
     for (const bot of bots) {
-      if (bot.alive && (hit.object === bot.mesh || bot.mesh.children.includes(hit.object))) {
+      let obj = hit.object;
+      let hitBot = false;
+      while (obj) {
+        if (obj === bot.mesh) { hitBot = true; break; }
+        obj = obj.parent;
+      }
+      if (bot.alive && hitBot) {
         damageBot(bot, isKnife ? 55 : 25);
         break;
       }
@@ -462,27 +504,57 @@ function spawnBulletHole(point, normal) {
 }
 
 // ============================================================
-// Боты
+// Боты / Агенты (bot.glb или заглушка)
 // ============================================================
 const bots = [];
 const BOT_COUNT = 5;
 
-function createBot(index) {
-  const group = new THREE.Group();
+function buildBotVisual(group) {
+  while (group.children.length > 0) group.remove(group.children[0]);
 
-  const body = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.35, 0.9, 4, 8),
-    new THREE.MeshStandardMaterial({ color: 0xcc3333, roughness: 0.6 })
-  );
-  body.position.y = 0.9;
-  group.add(body);
+  let mixer = null;
+  if (assets.bot) {
+    const agentModel = SkeletonUtils.clone(assets.bot.scene);
+    agentModel.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(agentModel);
+    const size = box.getSize(new THREE.Vector3());
+    if (size.y > 0) {
+      const scale = 1.75 / size.y;
+      agentModel.scale.setScalar(scale);
+    }
+    agentModel.updateMatrixWorld(true);
+    const scaledBox = new THREE.Box3().setFromObject(agentModel);
+    const center = scaledBox.getCenter(new THREE.Vector3());
+    agentModel.position.sub(new THREE.Vector3(center.x, scaledBox.min.y, center.z));
 
-  const head = new THREE.Mesh(
-    new THREE.SphereGeometry(0.25, 8, 8),
-    new THREE.MeshStandardMaterial({ color: 0xdd4444 })
-  );
-  head.position.y = 1.55;
-  group.add(head);
+    agentModel.traverse((c) => {
+      if (c.isMesh) {
+        c.castShadow = true;
+        c.frustumCulled = false;
+      }
+    });
+    group.add(agentModel);
+
+    if (assets.bot.animations && assets.bot.animations.length > 0) {
+      mixer = new THREE.AnimationMixer(agentModel);
+      const runClip = assets.bot.animations.find(a => /run|walk/i.test(a.name)) || assets.bot.animations[0];
+      mixer.clipAction(runClip).play();
+    }
+  } else {
+    const body = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.35, 0.9, 4, 8),
+      new THREE.MeshStandardMaterial({ color: 0xcc3333, roughness: 0.6 })
+    );
+    body.position.y = 0.9;
+    group.add(body);
+
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.25, 8, 8),
+      new THREE.MeshStandardMaterial({ color: 0xdd4444 })
+    );
+    head.position.y = 1.55;
+    group.add(head);
+  }
 
   const hitbox = new THREE.Mesh(
     new THREE.CylinderGeometry(0.45, 0.45, 1.8, 8),
@@ -491,11 +563,23 @@ function createBot(index) {
   hitbox.position.y = 0.9;
   group.add(hitbox);
 
+  return mixer;
+}
+
+function rebuildBotsWithAgent() {
+  for (const bot of bots) {
+    bot.mixer = buildBotVisual(bot.mesh);
+  }
+}
+
+function createBot(index) {
+  const group = new THREE.Group();
+  const mixer = buildBotVisual(group);
   scene.add(group);
 
   const bot = {
     mesh: group,
-    hitbox,
+    mixer,
     hp: 100,
     maxHp: 100,
     alive: true,
@@ -552,6 +636,8 @@ function updateBots(dt) {
       if (bot.respawnTimer <= 0) respawnBot(bot);
       continue;
     }
+
+    if (bot.mixer) bot.mixer.update(dt);
 
     bot.patrolTimer -= dt;
     if (bot.patrolTimer <= 0) pickPatrolTarget(bot);
@@ -633,7 +719,11 @@ dom.btnPlay.addEventListener('click', () => {
   }
 
   teleportPlayerToSpawn();
-  equipWeapon(state.selectedWeapon);
+  // Если загружен нож — сразу берём выбранный нож, чтобы проверить анимации
+  const startItem = assets.weapons[state.selectedKnife] && !assets.weapons[state.selectedKnife].isPlaceholder
+    ? state.selectedKnife
+    : state.selectedWeapon;
+  equipWeapon(startItem);
   updateAmmoHUD();
 });
 
@@ -807,7 +897,6 @@ function updatePlayer(dt) {
     playerCollider.translate(result.normal.multiplyScalar(result.depth));
   }
 
-  // Если упал за пределы карты — возвращаем на спавн
   if (playerCollider.end.y < -15) {
     teleportPlayerToSpawn();
   }
