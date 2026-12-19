@@ -90,7 +90,7 @@ const DEFAULT_POSTS: OfflinePost[] = [
 function formatCount(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
   if (n >= 10_000) return Math.floor(n / 1000) + 'K';
-  if (n >= 1_000) return (n / 1000).toFixed(1) + 'K';
+  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
   return String(n);
 }
 
@@ -98,12 +98,11 @@ export default function App() {
   const [tab, setTab] = useState<'feed' | 'create' | 'profile'>('feed');
   const [feedMode, setFeedMode] = useState<'recs' | 'mine'>('recs');
   const [posts, setPosts] = useState<OfflinePost[]>([]);
-  const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
+  const [feedOrder, setFeedOrder] = useState<string[]>([]);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [isMuted, setIsMuted] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
 
-  // Подписчики и живые уведомления от ботов
   const [followers, setFollowers] = useState<number>(() => {
     const saved = localStorage.getItem('ks_followers_count');
     return saved ? Number(saved) : 14;
@@ -114,7 +113,6 @@ export default function App() {
   const [commentText, setCommentText] = useState('');
   const [heartAnimId, setHeartAnimId] = useState<string | null>(null);
 
-  // Поля создания поста
   const [caption, setCaption] = useState('');
   const [sound, setSound] = useState('Оригинальный звук — КС');
   const [emoji, setEmoji] = useState('🔥');
@@ -127,11 +125,35 @@ export default function App() {
   const postsRef = useRef<OfflinePost[]>([]);
   postsRef.current = posts;
 
+  // Постоянный кэш blob-ссылок: не пересоздаётся при обновлении лайков/просмотров!
+  const blobUrlCacheRef = useRef<Record<string, string>>({});
+
+  const getMediaUrl = (post: OfflinePost): string | undefined => {
+    if (!post.mediaBlob) return undefined;
+    if (!blobUrlCacheRef.current[post.id]) {
+      blobUrlCacheRef.current[post.id] = URL.createObjectURL(post.mediaBlob);
+    }
+    return blobUrlCacheRef.current[post.id];
+  };
+
   useEffect(() => {
     localStorage.setItem('ks_followers_count', String(followers));
   }, [followers]);
 
-  // Загрузка постов и начисление оффлайн-активности ботов за время отсутствия
+  const rebuildFeedOrder = (list: OfflinePost[], mode: 'recs' | 'mine') => {
+    const filtered =
+      mode === 'mine' ? list.filter((p) => p.author === '@я_создатель') : [...list];
+    if (mode === 'recs') {
+      filtered.sort((a, b) => {
+        const aFresh = Date.now() - a.createdAt < 120000 ? 5000 : 0;
+        const bFresh = Date.now() - b.createdAt < 120000 ? 5000 : 0;
+        return b.views + b.likes * 5 + bFresh - (a.views + a.likes * 5 + aFresh);
+      });
+    }
+    setFeedOrder(filtered.map((p) => p.id));
+  };
+
+  // Загрузка постов при старте
   useEffect(() => {
     (async () => {
       try {
@@ -176,13 +198,15 @@ export default function App() {
 
         localStorage.setItem('ks_last_active_ts', String(Date.now()));
         setPosts(dbPosts);
+        rebuildFeedOrder(dbPosts, 'recs');
       } catch {
         setPosts(DEFAULT_POSTS);
+        rebuildFeedOrder(DEFAULT_POSTS, 'recs');
       }
     })();
   }, []);
 
-  // Живой алгоритм ботов: каждые 4.5 секунды продвигает твои клипы
+  // Таймер ботов (не трогает видеоплеер и порядок ленты во время просмотра!)
   useEffect(() => {
     const interval = setInterval(async () => {
       localStorage.setItem('ks_last_active_ts', String(Date.now()));
@@ -190,21 +214,17 @@ export default function App() {
       const myPosts = current.filter((p) => p.author === '@я_создатель');
       if (myPosts.length === 0) return;
 
-      // Выбираем случайный твой клип (свежие и вирусные выбираются чаще)
       const weighted: OfflinePost[] = [];
       myPosts.forEach((p, idx) => {
         const ageBonus = idx < 5 ? 2 : 1;
         const viralBonus = p.viralScore === 3 ? 4 : p.viralScore === 2 ? 2 : 1;
-        const tickets = ageBonus * viralBonus;
-        for (let i = 0; i < tickets; i++) weighted.push(p);
+        for (let i = 0; i < ageBonus * viralBonus; i++) weighted.push(p);
       });
 
       const target = weighted[Math.floor(Math.random() * weighted.length)];
       if (!target) return;
 
-      // Порог насыщения для обычных (не важных) видео, чтобы не все видео набирали миллионы
-      const maxCap =
-        target.viralScore === 3 ? 250000 : target.viralScore === 2 ? 8500 : 190;
+      const maxCap = target.viralScore === 3 ? 250000 : target.viralScore === 2 ? 8500 : 190;
       if (target.views >= maxCap && Math.random() > 0.15) return;
 
       const viewBurst =
@@ -222,7 +242,6 @@ export default function App() {
 
       const botName = BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)];
 
-      // Шанс на комментарий от бота
       const commentChance = target.viralScore === 3 ? 0.28 : target.viralScore === 2 ? 0.12 : 0.04;
       let nextComments = target.comments;
       if (Math.random() < commentChance && target.comments.length < 40) {
@@ -235,7 +254,6 @@ export default function App() {
         setBotToast(`${botName} прокомментировал: «${text}»`);
         setTimeout(() => setBotToast(null), 3200);
       } else if (addedLikes > 0 && Math.random() < 0.22) {
-        // Шанс на подписку
         const subGain = target.viralScore === 3 ? Math.floor(1 + Math.random() * 4) : 1;
         setFollowers((f) => f + subGain);
         setBotToast(`${botName} подписался на тебя (+${subGain})`);
@@ -256,52 +274,37 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
-  // Генерация временных ссылок для видео и фото
-  useEffect(() => {
-    const nextUrls: Record<string, string> = {};
+  // Собираем список постов по стабильному feedOrder
+  const displayedPosts = React.useMemo(() => {
+    const map = new Map(posts.map((p) => [p.id, p]));
+    const ordered = feedOrder.map((id) => map.get(id)).filter(Boolean) as OfflinePost[];
+    // Если появились новые посты, которых ещё нет в feedOrder
     posts.forEach((p) => {
-      if (p.mediaBlob) {
-        nextUrls[p.id] = URL.createObjectURL(p.mediaBlob);
+      if (!feedOrder.includes(p.id) && (feedMode === 'recs' || p.author === '@я_создатель')) {
+        ordered.unshift(p);
       }
     });
-    setMediaUrls(nextUrls);
+    return ordered;
+  }, [posts, feedOrder, feedMode]);
 
-    return () => {
-      Object.values(nextUrls).forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [posts]);
-
-  // Формируем ленту по алгоритму рекомендаций или только свои клипы
-  const displayedPosts = React.useMemo(() => {
-    if (feedMode === 'mine') {
-      return posts.filter((p) => p.author === '@я_создатель');
-    }
-    return [...posts].sort((a, b) => {
-      // Свежие посты за последние 2 минуты получают буст в рекомендациях
-      const aFresh = Date.now() - a.createdAt < 120000 ? 5000 : 0;
-      const bFresh = Date.now() - b.createdAt < 120000 ? 5000 : 0;
-      const scoreA = a.views + a.likes * 5 + aFresh;
-      const scoreB = b.views + b.likes * 5 + bFresh;
-      return scoreB - scoreA;
-    });
-  }, [posts, feedMode]);
-
-  // Автовоспроизведение только активного видео
+  // Автовоспроизведение запускается ТОЛЬКО при смене слайда, вкладки или кнопки звука
   useEffect(() => {
     displayedPosts.forEach((p, idx) => {
       const vid = videoRefs.current[p.id];
       if (!vid) return;
       if (tab === 'feed' && idx === activeIndex) {
         vid.muted = isMuted;
-        vid.play().catch(() => {
-          vid.muted = true;
-          vid.play().catch(() => {});
-        });
+        if (vid.paused) {
+          vid.play().catch(() => {
+            vid.muted = true;
+            vid.play().catch(() => {});
+          });
+        }
       } else {
         vid.pause();
       }
     });
-  }, [activeIndex, displayedPosts, isMuted, tab]);
+  }, [activeIndex, isMuted, tab, feedOrder]);
 
   useEffect(() => {
     const onOffline = () => setIsOffline(true);
@@ -368,10 +371,6 @@ export default function App() {
       'from-teal-950 via-black to-blue-950',
     ];
 
-    // Алгоритм решает судьбу клипа (никаких банов даже при 30 видео подряд!):
-    // ~45% — обычный слабый/средний клип (до ~190 просмотров)
-    // ~35% — хороший клип (до ~8 500 просмотров)
-    // ~20% — вирусный залёт в реки (до 250 000 просмотров)
     const roll = Math.random();
     const hasVideoBonus = previewType === 'video' ? 0.1 : 0;
     const finalRoll = roll + hasVideoBonus;
@@ -396,7 +395,9 @@ export default function App() {
 
     try {
       await savePost(newPost);
-      setPosts((prev) => [newPost, ...prev]);
+      const nextPosts = [newPost, ...posts];
+      setPosts(nextPosts);
+      setFeedOrder((prev) => [newPost.id, ...prev]);
       setCaption('');
       setSelectedFile(null);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -434,7 +435,12 @@ export default function App() {
 
   const deletePost = async (id: string) => {
     await deletePostFromDB(id).catch(() => {});
+    if (blobUrlCacheRef.current[id]) {
+      URL.revokeObjectURL(blobUrlCacheRef.current[id]);
+      delete blobUrlCacheRef.current[id];
+    }
     setPosts((prev) => prev.filter((p) => p.id !== id));
+    setFeedOrder((prev) => prev.filter((item) => item !== id));
   };
 
   const toggleVideoPlay = (id: string) => {
@@ -463,12 +469,12 @@ export default function App() {
           <span>КС</span>
         </div>
 
-        {/* Переключатель Рекомендации / Мои */}
         {tab === 'feed' && (
           <div className="flex items-center gap-3 text-xs font-bold">
             <button
               onClick={() => {
                 setFeedMode('mine');
+                rebuildFeedOrder(posts, 'mine');
                 setActiveIndex(0);
               }}
               className={`pb-1 transition ${
@@ -482,6 +488,7 @@ export default function App() {
             <button
               onClick={() => {
                 setFeedMode('recs');
+                rebuildFeedOrder(posts, 'recs');
                 setActiveIndex(0);
               }}
               className={`pb-1 transition ${
@@ -514,9 +521,9 @@ export default function App() {
         </div>
       </div>
 
-      {/* Всплывающее уведомление о действиях ботов */}
+      {/* Уведомление от ботов */}
       {botToast && (
-        <div className="absolute top-14 left-4 right-4 z-30 flex items-center gap-2 bg-zinc-900/95 border border-pink-500/40 text-xs text-white px-3.5 py-2 rounded-2xl shadow-lg backdrop-blur-md animate-fade-in pointer-events-none">
+        <div className="absolute top-14 left-4 right-4 z-30 flex items-center gap-2 bg-zinc-900/95 border border-pink-500/40 text-xs text-white px-3.5 py-2 rounded-2xl shadow-lg backdrop-blur-md pointer-events-none">
           <Bell className="w-4 h-4 text-pink-400 shrink-0" />
           <span className="truncate">{botToast}</span>
         </div>
@@ -540,7 +547,7 @@ export default function App() {
             </div>
           ) : (
             displayedPosts.map((post) => {
-              const url = mediaUrls[post.id];
+              const url = getMediaUrl(post);
               const isTrending = post.views >= 3000;
               return (
                 <div
