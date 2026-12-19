@@ -4,18 +4,58 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#000000" />
-    <link rel="manifest" href="/manifest.json" />
     <title>КС</title>
   </head>
   <body class="bg-black text-white overflow-hidden select-none">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('/sw.js').catch(() => {});
-        });
-      }
+      (function () {
+        const canvas = document.createElement('canvas');
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const grad = ctx.createLinearGradient(0, 0, 512, 512);
+          grad.addColorStop(0, '#ec4899');
+          grad.addColorStop(1, '#7e22ce');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, 512, 512);
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 220px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('КС', 256, 270);
+
+          const iconUrl = canvas.toDataURL('image/png');
+          const manifest = {
+            name: 'КС — Offline TT',
+            short_name: 'КС',
+            start_url: location.origin + '/',
+            scope: location.origin + '/',
+            display: 'standalone',
+            background_color: '#000000',
+            theme_color: '#000000',
+            orientation: 'portrait',
+            icons: [
+              { src: iconUrl, sizes: '192x192', type: 'image/png' },
+              { src: iconUrl, sizes: '512x512', type: 'image/png' }
+            ]
+          };
+          const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+          const link = document.createElement('link');
+          link.rel = 'manifest';
+          link.href = URL.createObjectURL(blob);
+          document.head.appendChild(link);
+        }
+
+        if ('serviceWorker' in navigator) {
+          window.addEventListener('load', () => {
+            navigator.serviceWorker.register('/sw.js').catch(() => {});
+          });
+        }
+      })();
     </script>
   </body>
 </html>
