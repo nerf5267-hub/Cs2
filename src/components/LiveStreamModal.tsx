@@ -4,7 +4,7 @@ import { X, Eye, Heart, Gift, Send, Sparkles, CameraOff } from 'lucide-react';
 interface LiveProps {
   username: string;
   avatarUrl: string | null;
-  onClose: () => void;
+  onClose: (earnedLikes: number, earnedCoins: number) => void;
   onGainFollowers: (count: number) => void;
 }
 
@@ -99,7 +99,6 @@ export const LiveStreamModal: React.FC<LiveProps> = ({ username, avatarUrl, onCl
 
   return (
     <div className="fixed inset-0 z-50 bg-black flex flex-col justify-between">
-      {/* Фон: камера или анимированный градиент */}
       {!camError ? (
         <video ref={videoRef} className="absolute inset-0 w-full h-full object-cover scale-x-[-1]" muted playsInline />
       ) : (
@@ -111,7 +110,6 @@ export const LiveStreamModal: React.FC<LiveProps> = ({ username, avatarUrl, onCl
 
       <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/90 pointer-events-none" />
 
-      {/* Верхняя панель эфира */}
       <div className="relative z-10 flex items-center justify-between p-4">
         <div className="flex items-center gap-2 bg-black/50 backdrop-blur-md pr-3 pl-1.5 py-1 rounded-full border border-white/10">
           <div className="w-8 h-8 rounded-full bg-pink-600 overflow-hidden flex items-center justify-center font-bold text-xs">
@@ -132,13 +130,12 @@ export const LiveStreamModal: React.FC<LiveProps> = ({ username, avatarUrl, onCl
           <span className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 text-xs font-semibold">
             <Eye className="w-3.5 h-3.5" /> {viewers}
           </span>
-          <button onClick={onClose} className="p-2 rounded-full bg-black/60 text-white active:scale-90">
+          <button onClick={() => onClose(streamLikes, coins)} className="p-2 rounded-full bg-black/60 text-white active:scale-90">
             <X className="w-5 h-5" />
           </button>
         </div>
       </div>
 
-      {/* Плашка подарка */}
       {giftBanner && (
         <div className="relative z-20 mx-4 my-auto w-fit flex items-center gap-2.5 bg-gradient-to-r from-pink-600/90 to-purple-600/90 px-4 py-2.5 rounded-2xl shadow-xl border border-white/20 animate-bounce">
           <Gift className="w-6 h-6 text-yellow-300" />
@@ -149,7 +146,6 @@ export const LiveStreamModal: React.FC<LiveProps> = ({ username, avatarUrl, onCl
         </div>
       )}
 
-      {/* Нижний чат эфира */}
       <div className="relative z-10 p-4 space-y-3">
         <div className="max-h-52 overflow-y-auto space-y-1.5 no-scrollbar">
           {messages.map((m) => (
