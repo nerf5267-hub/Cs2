@@ -1,21 +1,26 @@
 {
+  "id": "/",
   "name": "КС — Offline TT",
   "short_name": "КС",
+  "description": "Оффлайн лента клипов КС",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#000000",
   "theme_color": "#000000",
   "orientation": "portrait",
   "icons": [
     {
-      "src": "https://iconify.design",
+      "src": "https://icons8.com",
       "sizes": "192x192",
-      "type": "image/svg+xml"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
-      "src": "https://iconify.design",
+      "src": "https://icons8.com",
       "sizes": "512x512",
-      "type": "image/svg+xml"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }
